@@ -1,3 +1,5 @@
-# 本仓做窗格工作台 UI：panes 服务 + native-views。
-# cordis.patch.yml 占位——待 native-views 全量搬入后，按 base 仓同款填充。
-# 发版/上岗走 god-dshi 自动写，勿手改。
+# 官方 bundle 安装流程用的自注册条目。日常开发走纯活层 insert，
+# 两条注册路径互不相干，用不到这个文件。
+- insert:
+    - id: god-pane-native-views
+      name: god-pane-native-views

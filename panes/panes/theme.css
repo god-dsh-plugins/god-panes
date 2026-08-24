@@ -1,0 +1,64 @@
+/**
+ * 窗格工作台的配色与基础样式——外壳和每个自制窗格共用的唯一定义处。
+ *
+ * 为什么要单独成文件：CSS 变量不穿透 document 边界，外壳定义在自己 :root 上的颜色，
+ * iframe 里的页面一个都拿不到。让每个自制窗格自己抄一份色值是双 SSOT——改一次要改
+ * 好几处、必漏，而且漏掉的那个窗格会以「颜色慢慢跟别人不一样」的方式暴露，很难察觉。
+ *
+ * 这里只装两样：配色变量，和任何页面都要的那点 reset。具体组件长什么样归各页面自己，
+ * 不在这里长成一套 UI 套件——那会让接入方被迫接受一整套审美，而接入本该只要求同源。
+ */
+
+:root {
+  --bg: #141414;
+  --bg-raised: #1c1c1c;
+  --bg-active: #2a2a2a;
+  --border: #333;
+  --text: #e6e6e6;
+  --muted: #8a8a8a;
+  --accent: #4a8fe0;
+  /* 语义色：增 / 删 / 警告，diff 与状态标记用得上 */
+  --add: #4ec97a;
+  --del: #e06c75;
+  --warn: #d9a441;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+/* 等宽场景（路径、diff、代码预览）统一走这一份，别在各页面各写各的 */
+.mono {
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 12px;
+}
+
+/* 深色滚动条。窗格都很窄，默认那条亮色滚动条在暗背景上非常刺眼 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #444 transparent;
+}
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #3a3a3a;
+  border-radius: 5px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #4a4a4a;
+}
+*::-webkit-scrollbar-corner,
+*::-webkit-scrollbar-track {
+  background: transparent;
+}

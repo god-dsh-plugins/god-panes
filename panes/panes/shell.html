@@ -1,0 +1,1131 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DSH 窗格工作台</title>
+    <!-- 配色与 reset 走共用的那一份，自制窗格 link 的是同一个文件。
+         CSS 变量不穿透 document 边界，外壳跟 iframe 里的页面只能靠同一份样式表对齐。 -->
+    <link rel="stylesheet" href="/panes/theme.css" />
+    <style>
+      :root {
+        /* 外壳自己的尺寸，不进共用样式表——自制窗格既不画页头也不画分割线 */
+        --header-h: 28px;
+        --divider: 6px;
+      }
+      html, body { overflow: hidden; }
+      #root { height: 100%; display: flex; }
+
+      /* 二级菜单：纯文字 */
+      .menu {
+        position: fixed; z-index: 45; min-width: 132px; padding: 4px;
+        background: var(--bg-raised); border: 1px solid var(--border);
+        border-radius: 8px; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+      }
+      .menu-item {
+        padding: 5px 10px; cursor: pointer; border-radius: 5px;
+        font-size: 12.5px; color: var(--text); white-space: nowrap;
+      }
+      .menu-item:hover { background: var(--accent); }
+      .menu-hint { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); }
+
+      /* ── 左栏：DSH 原生侧栏 ─────────────────────────────────────── */
+      /* **宽度不给动画**。原生 AppFrame 的侧栏列是瞬切的（transition-duration: 0s），
+         过渡感全靠内容那个 150ms 的 rail-in——收起时内容从右滑入并淡入。
+
+         这里加宽度动画会跟那个动画打架：内容瞬间按 56px 轨排好、还在淡入，容器却在
+         慢慢收窄，中间那一百多毫秒右边露出一条空背景，看着就是「收起时闪一下」。
+         瞬切之后两边同步，rail-in 照常播，手感跟原生一致。 */
+      .side {
+        flex: none; height: 100%; display: flex; flex-direction: column;
+        background: var(--bg-raised); border-right: 1px solid var(--border);
+      }
+      .side-body { flex: 1; min-height: 0; position: relative; }
+      .side-body > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+
+      .stage { position: relative; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
+
+      /* ── 窗格：绝对定位，布局变化只改 style，iframe 因此永不重载 ─── */
+      .pane {
+        position: absolute; display: flex; flex-direction: column;
+        background: var(--bg); border: 1px solid var(--border); overflow: hidden;
+      }
+      .pane.is-drop-source { opacity: 0.5; }
+      .pane-header {
+        flex: none; height: var(--header-h); display: flex; align-items: stretch;
+        background: var(--bg-raised); border-bottom: 1px solid var(--border);
+      }
+      .tab-bar { flex: 1; min-width: 0; display: flex; align-items: stretch; overflow: hidden; }
+      .tab {
+        display: flex; align-items: center; gap: 5px; max-width: 200px;
+        padding: 0 6px 0 9px; cursor: grab; user-select: none;
+        font-size: 12px; color: var(--muted);
+        border-right: 1px solid var(--border);
+      }
+      .tab:active { cursor: grabbing; }
+      .tab.is-active { color: var(--text); background: var(--bg); box-shadow: inset 0 -2px 0 var(--accent); }
+      .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tab-close {
+        width: 15px; height: 15px; display: grid; place-items: center; flex: none;
+        padding: 0; cursor: pointer; color: var(--muted); background: transparent;
+        border: none; border-radius: 3px; font-size: 12px; line-height: 1; opacity: 0;
+      }
+      .tab:hover .tab-close, .tab.is-active .tab-close { opacity: 0.7; }
+      .tab-close:hover { opacity: 1; color: var(--accent); background: rgba(255, 255, 255, 0.08); }
+      .pane-session {
+        flex: none; display: flex; align-items: center; padding: 0 8px;
+        font-size: 11.5px; color: var(--muted); white-space: nowrap;
+      }
+      .pane-body { flex: 1; min-height: 0; position: relative; }
+      /* iframe 不住在 pane 里，而是跟 pane 平级挂在 stage 下，由 place() 摆到对应
+         pane 的 body 区域上。**换 DOM 父节点会让 iframe 整个重新加载**（HTML 规范如此，
+         哪怕用 appendChild 直接搬也一样），所以标签在格子之间移动时只能改坐标、不能搬家。
+         z-index 1：压在 pane 之上（盖住它的 body 区域），但低于分割线的 6。 */
+      .tab-wrap { position: absolute; z-index: 1; }
+      .tab-wrap > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+      /* 提供这个窗格的插件不在了。格子留着、说清楚原因，别拿它去开别的东西 */
+      .pane-missing {
+        position: absolute; inset: 0; display: flex;
+        align-items: center; justify-content: center; padding: 16px;
+        background: var(--bg); color: var(--muted); font-size: 12px; text-align: center;
+      }
+      /* 拖拽时盖住 iframe，否则指针事件被它吞掉、拖到一半就断线。iframe 已移出 pane，
+         所以遮罩要盖整个 stage。z-index 高于 tab-wrap、低于分割线与拖拽浮层。 */
+      .is-dragging .stage::after,
+      .is-dragging .side-body::after { content: ""; position: absolute; inset: 0; z-index: 5; }
+
+      .divider { position: absolute; background: var(--border); z-index: 6; }
+      .divider.is-row { cursor: col-resize; }
+      .divider.is-col { cursor: row-resize; }
+      .divider:hover { background: var(--accent); }
+
+      .drop-hint {
+        position: absolute; z-index: 20; pointer-events: none;
+        background: rgba(74, 143, 224, 0.22);
+        border: 1px solid var(--accent); border-radius: 4px;
+        transition: all 90ms ease-out;
+      }
+      .ghost {
+        position: fixed; z-index: 40; pointer-events: none;
+        padding: 4px 10px; font-size: 12px;
+        color: var(--text); background: var(--bg-raised);
+        border: 1px solid var(--accent); border-radius: 6px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+      }
+      .toast {
+        position: fixed; right: 14px; bottom: 14px; z-index: 50;
+        padding: 6px 12px; font-size: 12px;
+        color: var(--text); background: var(--bg-raised);
+        border: 1px solid var(--border); border-radius: 6px;
+      }
+      .toast.is-bad { border-color: #d05a5a; color: #ffb4b4; }
+
+      /* ── ＋「打开其他服务」：居中模态大弹窗 ─────────────────────── */
+      /* 形态对齐 DSH 设置面板那种「暗化遮罩 + 居中卡片」，token 用共用那份 theme.css */
+      .pp-overlay {
+        position: fixed; inset: 0; z-index: 60;
+        background: rgba(0, 0, 0, 0.4);
+        display: flex; align-items: center; justify-content: center;
+      }
+      .pp-card {
+        width: min(440px, calc(100vw - 40px)); max-height: min(72vh, 540px);
+        display: flex; flex-direction: column;
+        background: var(--bg-raised); border: 1px solid var(--border);
+        border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+        overflow: hidden;
+      }
+      .pp-head {
+        flex: none; display: flex; align-items: center; justify-content: space-between;
+        padding: 12px 14px 12px 16px; border-bottom: 1px solid var(--border);
+      }
+      .pp-title { font-size: 14px; color: var(--text); }
+      .pp-close {
+        width: 24px; height: 24px; display: grid; place-items: center; cursor: pointer;
+        color: var(--muted); background: transparent; border: 0; border-radius: 6px;
+        font-size: 16px; line-height: 1;
+      }
+      .pp-close:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+      .pp-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 12px; }
+      .pp-group-title {
+        padding: 10px 10px 4px; font-size: 11px; color: var(--muted); letter-spacing: 0.2px;
+      }
+      .pp-item {
+        display: flex; align-items: center; gap: 10px; width: 100%;
+        padding: 8px 10px; border: 0; border-radius: 7px; cursor: pointer;
+        background: transparent; color: inherit; font: inherit; text-align: left;
+      }
+      .pp-item:hover { background: var(--accent); }
+      .pp-ico {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 18px; height: 18px; font-size: 15px; flex: none;
+      }
+      .pp-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+      .pp-label { font-size: 13px; color: var(--text); line-height: 1.2; }
+      .pp-desc { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
+      .pp-empty { padding: 22px 10px; font-size: 12px; color: var(--muted); text-align: center; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="side" id="side">
+        <div class="side-body" id="sideBody"></div>
+      </div>
+      <div class="stage" id="stage"></div>
+    </div>
+
+    <script>
+      // ── 窗格类型 ─────────────────────────────────────────────────
+      // **外壳一种都不内建**，全部由插件经 panes 服务注册、从 /panes/kinds 拉进来。
+      //
+      // DSH 自己那几种（对话 / 轨迹 / 输入框 / 工具详情 / 会话列表 / 完整界面 /
+      // 契约自检）也不例外——它们归 god-pane-host 注册，走的是跟第三方插件一模一样
+      // 的那条路。外壳因此不知道自己会装什么，这正是它能当 UI 基准的原因：
+      // 头一个消费方吃的跟别人是同一套 API，API 有洞会先咬到自己人。
+      const PANE_KINDS = [];
+
+      /**
+       * 布局里存的只是一个 kind id。提供它的插件下线之后那个 id 就查不到了——**不能
+       * 悄悄回落成第一种**，那会让人保存好的布局无声变样、还以为是自己记错了。
+       * 给一个明说「这个窗格不在了」的占位，格子留在原地，插件回来刷新一下就复原。
+       */
+      const kindOf = (id) =>
+        PANE_KINDS.find((k) => k.id === id) ?? { id, label: `未知窗格`, icon: "❓", missing: true };
+
+      /**
+       * 拉窗格清单。**全量替换、不是增量追加**——插件下线之后它那几种该跟着消失，
+       * 追加式合并会让一个已经不在的类型永远赖在菜单里，点了就是个占位。
+       *
+       * 拉失败时保留手上这份：网络抖一下不该把整个菜单清空。
+       */
+      async function loadKinds() {
+        try {
+          const res = await fetch("/panes/kinds", { cache: "no-store" });
+          const list = await res.json();
+          if (!Array.isArray(list)) return;
+          PANE_KINDS.length = 0; // 保持同一个数组引用，别处拿着它
+          PANE_KINDS.push(...list);
+        } catch {
+          /* panes 自己的路由拉不到，说明实例有更大的问题，不在这里纠缠 */
+        }
+      }
+
+      const STORAGE_KEY = "god-dsh-panes:layout:v1";
+      const DIVIDER = 6;
+      const EDGE = 0.25; // 落点判定：离边多近算「往这边分割」，中间区域算「加为标签」
+
+      // ── 布局树 ───────────────────────────────────────────────────
+      // leaf: { id, type:"leaf", tabs:[{id, kind}], active:<tabId> }
+      // split:{ id, type:"split", dir:"row"|"col", ratio, a, b }
+      let seed = 1;
+      const nextId = () => `n${seed++}`;
+      function makeLeaf(kind) {
+        const tab = { id: nextId(), kind };
+        return { id: nextId(), type: "leaf", tabs: [tab], active: tab.id };
+      }
+      /**
+       * 默认布局开一格。**开哪一种不由外壳定**——取清单里的头一种。头一次打开时
+       * 清单还没拉回来（`loadState` 跑在 `loadKinds` 之前），那一格会先是空的，
+       * 等清单到了在启动那段里补一次。
+       */
+      const defaultTree = () => makeLeaf(PANE_KINDS[0]?.id ?? "");
+
+      // 侧栏的折叠与否归 DSH 自己管，外壳只跟着换宽度。两个宽度都是定值——
+      // 侧栏就该是「点开撑开、收起收回」，中间那些宽度没有意义，不给拖。
+      let sideCollapsed = true;
+      const SIDE_RAIL = 56; // 折叠轨，跟 AppFrame 的 SIDEBAR_COLLAPSED 对齐
+      const SIDE_EXPANDED = 280; // 展开宽，跟 SIDEBAR_DEFAULT 对齐
+
+      function loadState() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw === null) return defaultTree();
+          const saved = JSON.parse(raw);
+          seed = saved.seed ?? 1;
+          return saved.tree ?? defaultTree();
+        } catch {
+          return defaultTree(); // 坏数据不该把工作台钉死在白屏上
+        }
+      }
+      function saveState() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ seed, tree }));
+        } catch {
+          /* 存不下不影响本次使用 */
+        }
+      }
+
+      let tree = loadState();
+
+      const findNode = (node, id) =>
+        node.id === id
+          ? node
+          : node.type === "split"
+            ? (findNode(node.a, id) ?? findNode(node.b, id))
+            : null;
+      const findParent = (node, id) =>
+        node.type !== "split"
+          ? null
+          : node.a.id === id || node.b.id === id
+            ? node
+            : (findParent(node.a, id) ?? findParent(node.b, id));
+
+      /** 在一个叶子处分割，新格落在 zone 指的那一侧，只装一个标签 */
+      function splitAt(targetId, zone, kind) {
+        const target = findNode(tree, targetId);
+        if (target === null || target.type !== "leaf") return;
+        const keep = { id: nextId(), type: "leaf", tabs: target.tabs, active: target.active };
+        const fresh = makeLeaf(kind);
+        const before = zone === "left" || zone === "top";
+        target.type = "split";
+        target.dir = zone === "left" || zone === "right" ? "row" : "col";
+        target.ratio = 0.5;
+        target.a = before ? fresh : keep;
+        target.b = before ? keep : fresh;
+        delete target.tabs;
+        delete target.active;
+      }
+
+      /** 摘掉一个叶子：兄弟顶替父节点的位置。根节点是唯一叶子时不动 */
+      function detachLeaf(id) {
+        const parent = findParent(tree, id);
+        if (parent === null) return false;
+        const sibling = parent.a.id === id ? parent.b : parent.a;
+        for (const key of Object.keys(parent)) if (key !== "id") delete parent[key];
+        Object.assign(parent, { ...sibling, id: parent.id });
+        return true;
+      }
+
+      /** 从某格摘掉一个标签；摘空了就把整格也摘掉 */
+      function removeTab(leafId, tabId) {
+        const leaf = findNode(tree, leafId);
+        if (leaf === null || leaf.type !== "leaf") return;
+        const index = leaf.tabs.findIndex((tab) => tab.id === tabId);
+        if (index < 0) return;
+        leaf.tabs.splice(index, 1);
+        if (leaf.tabs.length === 0) {
+          detachLeaf(leafId);
+          return;
+        }
+        if (leaf.active === tabId) {
+          leaf.active = leaf.tabs[Math.min(index, leaf.tabs.length - 1)].id;
+        }
+      }
+
+      // ── 布局计算 ─────────────────────────────────────────────────
+      function computeLayout(node, rect, panes, dividers) {
+        if (node.type === "leaf") {
+          panes.push({ node, rect });
+          return;
+        }
+        const horizontal = node.dir === "row";
+        const span = (horizontal ? rect.w : rect.h) - DIVIDER;
+        const first = Math.max(0, span * node.ratio);
+        const second = Math.max(0, span - first);
+        // own = 这个 split 自己占的矩形，分割线拖拽要用它换算比例
+        if (horizontal) {
+          computeLayout(node.a, { x: rect.x, y: rect.y, w: first, h: rect.h }, panes, dividers);
+          dividers.push({ node, dir: "row", own: rect, rect: { x: rect.x + first, y: rect.y, w: DIVIDER, h: rect.h } });
+          computeLayout(node.b, { x: rect.x + first + DIVIDER, y: rect.y, w: second, h: rect.h }, panes, dividers);
+        } else {
+          computeLayout(node.a, { x: rect.x, y: rect.y, w: rect.w, h: first }, panes, dividers);
+          dividers.push({ node, dir: "col", own: rect, rect: { x: rect.x, y: rect.y + first, w: rect.w, h: DIVIDER } });
+          computeLayout(node.b, { x: rect.x, y: rect.y + first + DIVIDER, w: rect.w, h: second }, panes, dividers);
+        }
+      }
+
+      // ── 实例指纹：iframe 的缓存钥匙 ──────────────────────────────
+      // DSH 主页**一个缓存头都不带**（无 cache-control / etag / last-modified），浏览器
+      // 于是按启发式缓存了它。实例一重启，启动图里那批模块 rev 全换一遍，而 iframe 的
+      // 地址 `/?pane=chat` 一个字没变——浏览器直接给缓存里的旧 HTML，前端拿着一张过期的
+      // 模块清单去 import，对不上就永远停在 "Loading plugins…"，或者报
+      // "failed to import loader entry <旧 rev>"。
+      //
+      // 拿实例自己的 moduleLoadedAt 当钥匙：重启了它就变，iframe 地址跟着变、绕开缓存；
+      // 没重启则地址稳定，bundle 照旧走缓存，不会每次刷新都重下几十 MB。
+      let instanceKey = "";
+      async function loadInstanceKey() {
+        try {
+          const res = await fetch("/dsh-panes/probe", { cache: "no-store" });
+          const info = await res.json();
+          instanceKey = String(info.moduleLoadedAt ?? "").replace(/\D/g, "");
+        } catch {
+          // 拿不到就退回「每次都绕缓存」——慢一点，总好过对着转圈的空格子发呆
+          instanceKey = String(Date.now());
+        }
+      }
+      // 自制窗格加载 src 指的页面，其余的走 DSH 主页 + ?pane= 那条裁剪线。
+      // 实例指纹对两者一视同仁——自制页面同样是这个实例发的，重启后同样该绕开缓存。
+      function paneSrc(kind) {
+        const base = kindOf(kind).src ?? `/?pane=${encodeURIComponent(kind)}`;
+        if (instanceKey === "") return base;
+        return `${base}${base.includes("?") ? "&" : "?"}v=${instanceKey}`;
+      }
+
+      // ── iframe 串行加载 ──────────────────────────────────────────
+      // 几格同时启动会把后端挤住——实测三格并发时会话历史直接报 signal timed out。
+      // 排队一个个来，每个带兜底超时，一个卡住的窗格不该堵死整条队。
+      //
+      // 「跟随会话」的工作台级当前会话：会话列表格（?pane=sidebar）在用户点到某个会话时
+      // 报 `panes:current-session` 上来，外壳记住这份（lastWorkspace）、登记进服务端白名单，
+      // 再广播给所有自制窗格（panes:set-workspace）。自制窗格页面不在 DSH runtime 里、又
+      // 没有 HTTP 会话面可问，这份转播是它们唯一能拿到「当前文件夹」的通道。
+      //
+      // 谁发这份上报：只有 sidebar 格。工作台里多个完整前端格各连各的会话，没有一个天然
+      // 的「当前会话」；用户点会话发生在会话列表那一格，它就是权威信号源。布局里没有
+      // 会话列表格时 lastWorkspace 恒为空，自制窗格保持默认根（实例工作目录）——不报错。
+      let lastWorkspace = null; // { sessionId, cwd, title }
+      let loadChain = Promise.resolve();
+      function queueFrameLoad(frame, src) {
+        loadChain = loadChain.then(
+          () =>
+            new Promise((resolve) => {
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                frame.removeEventListener("load", finish);
+                // 自制窗格页面是静态 HTML、脚本先于 load 事件注册好监听，所以此刻补发
+                // 一定收得到——这补的是「格子建在信号之后」的时序，不是碰运气
+                if (lastWorkspace !== null && frame.contentWindow !== null) {
+                  frame.contentWindow.postMessage(
+                    { type: "panes:set-workspace", ...lastWorkspace },
+                    window.origin,
+                  );
+                }
+                window.setTimeout(resolve, 200);
+              };
+              frame.addEventListener("load", finish);
+              frame.src = src;
+              window.setTimeout(finish, 8000);
+            }),
+        );
+      }
+
+      // ── 元素池 ───────────────────────────────────────────────────
+      const stage = document.getElementById("stage");
+      const paneEls = new Map(); // leafId → { el, tabBar, sessionLabel, body }
+      // tabId → { kind, wrap, frame, session }
+      //
+      // **iframe 全局登记、不按格子分组**，这是刻意的：换 DOM 父节点会让 iframe 整个
+      // 重新加载（HTML 规范，appendChild 直接搬也一样）。把标签从一格拖到另一格时，
+      // 它的 wrap 从生到死都挂在 stage 下同一个位置，变的只是 place() 给的坐标——
+      // 于是移动窗格不再重载，跟拖分割线一个待遇。
+      const frameEls = new Map();
+      const dividerEls = [];
+      /** 最近一次 computeLayout 的结果，hitTest 靠它按坐标反查落点 */
+      let lastPanes = [];
+
+      /** pane 的 header 高度，跟 CSS 的 --header-h 同源，别在这里写死第二份 */
+      const headerH = () =>
+        parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-h")) || 28;
+
+      function place(el, rect) {
+        el.style.left = `${rect.x}px`;
+        el.style.top = `${rect.y}px`;
+        el.style.width = `${rect.w}px`;
+        el.style.height = `${rect.h}px`;
+      }
+
+      /** 一格里 iframe 该占的那块：整格减掉 1px 边框与页头 */
+      function bodyRect(box) {
+        const top = headerH() + 1;
+        return {
+          x: box.x + 1,
+          y: box.y + top,
+          w: Math.max(0, box.w - 2),
+          h: Math.max(0, box.h - top - 1),
+        };
+      }
+
+      function buildPane(node) {
+        const pane = document.createElement("div");
+        pane.className = "pane";
+        pane.dataset.leaf = node.id;
+        const header = document.createElement("div");
+        header.className = "pane-header";
+        const tabBar = document.createElement("div");
+        tabBar.className = "tab-bar";
+        const sessionLabel = document.createElement("div");
+        sessionLabel.className = "pane-session";
+        header.append(tabBar, sessionLabel);
+        // body 只剩视觉占位（背景与边框内的空白），iframe 不再住在里面
+        const body = document.createElement("div");
+        body.className = "pane-body";
+        pane.append(header, body);
+        stage.appendChild(pane);
+        const record = { el: pane, tabBar, sessionLabel, body };
+        paneEls.set(node.id, record);
+        return record;
+      }
+
+      /**
+       * 全局同步 iframe：树里没有的销毁、新出现的创建、其余一律不动。
+       *
+       * @param {{node: object, rect: object}[]} panes computeLayout 算出的全部叶子
+       */
+      function syncFrames(panes) {
+        const live = new Set();
+        for (const { node } of panes) for (const item of node.tabs) live.add(item.id);
+        for (const [tabId, tab] of [...frameEls]) {
+          if (live.has(tabId)) continue;
+          tab.wrap.remove();
+          frameEls.delete(tabId);
+        }
+        for (const { node, rect: box } of panes) {
+          const inner = bodyRect(box);
+          for (const item of node.tabs) {
+            let tab = frameEls.get(item.id);
+            if (tab === undefined) {
+              const kind = kindOf(item.kind);
+              const wrap = document.createElement("div");
+              wrap.className = "tab-wrap";
+              stage.appendChild(wrap);
+              if (kind.missing === true) {
+                // 提供它的插件不在了。给一句说明就停手——**不能拿它去开别的窗格**，
+                // 那会让人的布局悄悄变样；格子留在原地，插件回来刷新一下就复原。
+                const note = document.createElement("div");
+                note.className = "pane-missing";
+                note.textContent =
+                  item.kind === ""
+                    ? "还没有任何插件注册窗格。装一个提供窗格的插件——比如 god-pane-host，它把 DSH 自己的界面做成窗格——再刷新。"
+                    : `窗格「${item.kind}」不在了。提供它的插件可能没装、没起来，或者刚被卸掉。`;
+                wrap.appendChild(note);
+                tab = { kind: item.kind, wrap, frame: null, session: null };
+              } else {
+                const frame = document.createElement("iframe");
+                frame.title = kind.label;
+                wrap.appendChild(frame);
+                tab = { kind: item.kind, wrap, frame, session: null };
+                queueFrameLoad(frame, paneSrc(item.kind));
+              }
+              frameEls.set(item.id, tab);
+            }
+            // 非激活标签藏起来，但**留在原地不移走**——移走等于重载
+            tab.wrap.style.display = item.id === node.active ? "" : "none";
+            place(tab.wrap, inner);
+          }
+        }
+      }
+
+      function renderTabBar(record, node) {
+        record.tabBar.replaceChildren();
+        for (const item of node.tabs) {
+          const kind = kindOf(item.kind);
+          const tab = document.createElement("div");
+          tab.className = `tab${item.id === node.active ? " is-active" : ""}`;
+          const icon = document.createElement("span");
+          icon.textContent = kind.icon;
+          const label = document.createElement("span");
+          label.className = "tab-label";
+          label.textContent = kind.label;
+          const close = document.createElement("button");
+          close.className = "tab-close";
+          close.type = "button";
+          close.textContent = "×";
+          close.title = "关掉这个标签";
+          close.addEventListener("mousedown", (event) => event.stopPropagation());
+          close.addEventListener("click", (event) => {
+            event.stopPropagation();
+            removeTab(node.id, item.id);
+            render();
+          });
+          tab.append(icon, label, close);
+          tab.addEventListener("mousedown", (event) => {
+            if (event.button !== 0) return;
+            node.active = item.id;
+            render();
+            beginDrag({ source: "tab", leafId: node.id, tabId: item.id, kind: item.kind }, event);
+          });
+          record.tabBar.appendChild(tab);
+        }
+        const active = frameEls.get(node.active);
+        record.sessionLabel.textContent = active?.session ?? "";
+      }
+
+      function render() {
+        const rect = { x: 0, y: 0, w: stage.clientWidth, h: stage.clientHeight };
+        const panes = [];
+        const dividers = [];
+        computeLayout(tree, rect, panes, dividers);
+
+        lastPanes = panes;
+        const alive = new Set(panes.map((item) => item.node.id));
+        for (const [id, record] of [...paneEls]) {
+          if (alive.has(id)) continue;
+          record.el.remove();
+          paneEls.delete(id);
+        }
+        for (const { node, rect: box } of panes) {
+          const record = paneEls.get(node.id) ?? buildPane(node);
+          renderTabBar(record, node);
+          place(record.el, box);
+        }
+        // iframe 单独一轮：它们跟 pane 平级挂在 stage 下，只跟着算坐标
+        syncFrames(panes);
+
+        while (dividerEls.length < dividers.length) {
+          const el = document.createElement("div");
+          el.className = "divider";
+          stage.appendChild(el);
+          dividerEls.push(el);
+        }
+        dividerEls.forEach((el, index) => {
+          const spec = dividers[index];
+          if (spec === undefined) {
+            el.style.display = "none";
+            return;
+          }
+          el.style.display = "";
+          el.className = `divider is-${spec.dir}`;
+          place(el, spec.rect);
+          el.onmousedown = (event) => beginResize(event, spec);
+        });
+        saveState();
+      }
+
+      // ── 分割线拖拽 ───────────────────────────────────────────────
+      function beginResize(event, spec) {
+        event.preventDefault();
+        document.body.classList.add("is-dragging");
+        const horizontal = spec.dir === "row";
+        const box = stage.getBoundingClientRect();
+        const move = (moveEvent) => {
+          const panes = [];
+          const dividers = [];
+          computeLayout(tree, { x: 0, y: 0, w: stage.clientWidth, h: stage.clientHeight }, panes, dividers);
+          const live = dividers.find((item) => item.node === spec.node);
+          if (live === undefined) return;
+          const pointer = horizontal ? moveEvent.clientX - box.left : moveEvent.clientY - box.top;
+          const start = horizontal ? live.own.x : live.own.y;
+          const span = (horizontal ? live.own.w : live.own.h) - DIVIDER;
+          if (span <= 0) return;
+          spec.node.ratio = Math.min(0.9, Math.max(0.1, (pointer - start) / span));
+          render();
+        };
+        const stop = () => {
+          window.removeEventListener("mousemove", move);
+          window.removeEventListener("mouseup", stop);
+          document.body.classList.remove("is-dragging");
+          saveState();
+        };
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", stop);
+      }
+
+      // ── 拖拽创建 / 移动 ──────────────────────────────────────────
+      let drag = null;
+
+      function beginDrag(payload, event) {
+        event.preventDefault();
+        const ghost = document.createElement("div");
+        ghost.className = "ghost";
+        ghost.textContent = kindOf(payload.kind).label;
+        document.body.appendChild(ghost);
+        const hint = document.createElement("div");
+        hint.className = "drop-hint";
+        hint.style.display = "none";
+        stage.appendChild(hint);
+        drag = { ...payload, ghost, hint, targetId: null, zone: null };
+        document.body.classList.add("is-dragging");
+        moveGhost(event);
+        window.addEventListener("mousemove", onDragMove);
+        window.addEventListener("mouseup", onDragEnd);
+      }
+
+      function moveGhost(event) {
+        if (drag === null) return;
+        drag.ghost.style.left = `${event.clientX + 12}px`;
+        drag.ghost.style.top = `${event.clientY + 12}px`;
+      }
+
+      function zoneOf(paneRect, x, y) {
+        const px = (x - paneRect.left) / paneRect.width;
+        const py = (y - paneRect.top) / paneRect.height;
+        if (px < EDGE) return "left";
+        if (px > 1 - EDGE) return "right";
+        if (py < EDGE) return "top";
+        if (py > 1 - EDGE) return "bottom";
+        return "center";
+      }
+
+      /**
+       * 指针底下是哪一格、落在它的哪一区。拖拽与放置模式共用。
+       *
+       * **按坐标反查、不靠 DOM**：iframe 现在跟 pane 平级挂在 stage 下，指针压在 iframe
+       * 上时 `elementFromPoint(...).closest(".pane")` 会落空。布局矩形本来就在
+       * `lastPanes` 里，直接拿它判更准，也不受 DOM 结构变化影响。
+       */
+      function hitTest(x, y) {
+        const s = stage.getBoundingClientRect();
+        const lx = x - s.left;
+        const ly = y - s.top;
+        for (const { node, rect } of lastPanes) {
+          if (lx < rect.x || lx > rect.x + rect.w) continue;
+          if (ly < rect.y || ly > rect.y + rect.h) continue;
+          // zoneOf 与 paintHint 吃的是 viewport 坐标，换算回去
+          const box = { left: s.left + rect.x, top: s.top + rect.y, width: rect.w, height: rect.h };
+          return { leafId: node.id, zone: zoneOf(box, x, y), rect: box };
+        }
+        return null;
+      }
+
+      /** 把落点高亮画到那半边（中央区就整格） */
+      function paintHint(hint, spot) {
+        if (spot === null) {
+          hint.style.display = "none";
+          return;
+        }
+        const stageRect = stage.getBoundingClientRect();
+        const base = {
+          x: spot.rect.left - stageRect.left,
+          y: spot.rect.top - stageRect.top,
+          w: spot.rect.width,
+          h: spot.rect.height,
+        };
+        const half = { ...base };
+        if (spot.zone === "left") half.w = base.w / 2;
+        else if (spot.zone === "right") {
+          half.w = base.w / 2;
+          half.x = base.x + base.w / 2;
+        } else if (spot.zone === "top") half.h = base.h / 2;
+        else if (spot.zone === "bottom") {
+          half.h = base.h / 2;
+          half.y = base.y + base.h / 2;
+        }
+        hint.style.display = "";
+        place(hint, half);
+      }
+
+      /**
+       * 落定：中央区加为标签，四边分割。
+       * 源标签的摘除**放在插入之后**——反过来会让 targetId 在摘除中失效。
+       */
+      function dropInto(targetId, zone, kind, sourceLeafId, sourceTabId) {
+        if (zone === "center") {
+          if (sourceLeafId !== null && targetId === sourceLeafId) return; // 拖回自己，不动
+          const target = findNode(tree, targetId);
+          if (target === null || target.type !== "leaf") return;
+          const fresh = { id: nextId(), kind };
+          target.tabs.push(fresh);
+          target.active = fresh.id;
+          if (sourceTabId !== null) removeTab(sourceLeafId, sourceTabId);
+          render();
+          return;
+        }
+        splitAt(targetId, zone, kind);
+        if (sourceTabId !== null) removeTab(sourceLeafId, sourceTabId);
+        render();
+      }
+
+      function onDragMove(event) {
+        if (drag === null) return;
+        moveGhost(event);
+        const spot = hitTest(event.clientX, event.clientY);
+        drag.targetId = spot === null ? null : spot.leafId;
+        drag.zone = spot === null ? null : spot.zone;
+        paintHint(drag.hint, spot);
+      }
+
+      function onDragEnd() {
+        if (drag === null) return;
+        const { source, leafId, tabId, kind, targetId, zone } = drag;
+        drag.ghost.remove();
+        drag.hint.remove();
+        document.body.classList.remove("is-dragging");
+        window.removeEventListener("mousemove", onDragMove);
+        window.removeEventListener("mouseup", onDragEnd);
+        drag = null;
+        if (targetId === null) return;
+        dropInto(targetId, zone, kind, source === "tab" ? leafId : null, source === "tab" ? tabId : null);
+      }
+
+      // ── 跟随会话：当前会话的信号源 ──────────────────────────────
+      // 会话列表格报上来的 `panes:current-session` 在这里收口：记住、登记服务端白名单、
+      // 广播给所有窗格。文件类自制窗格监听 `panes:set-workspace` 把读根切到 cwd。
+      //
+      // 登记进白名单是异步的（POST 不带回执也照广播）——读根是否合法由服务端 /panes/
+      // workspaces 那套集合说了算，外壳这条只管把「哪个文件夹是当前」传过去。
+      function onCurrentSession(data) {
+        const cwd = typeof data.cwd === "string" && data.cwd !== "" ? data.cwd : null;
+        if (cwd === null) return; // 没有 cwd 的会话（理论上不该有）不配当信号
+        lastWorkspace = {
+          sessionId: typeof data.sessionId === "string" ? data.sessionId : "",
+          cwd,
+          title: typeof data.title === "string" ? data.title : "",
+        };
+        fetch("/panes/workspaces", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ root: cwd }),
+        }).catch(() => {
+          /* 登记失败不阻塞广播——请求侧还有 realpath 与白名单两道兜底 */
+        });
+        broadcastWorkspace();
+      }
+
+      /** 把当前工作区广播给所有 iframe。native 格没有监听者、收下也无害 */
+      function broadcastWorkspace() {
+        if (lastWorkspace === null) return;
+        const message = { type: "panes:set-workspace", ...lastWorkspace };
+        for (const [, tab] of frameEls) {
+          if (tab.frame !== null && tab.frame.contentWindow !== null) {
+            tab.frame.contentWindow.postMessage(message, window.origin);
+          }
+        }
+        if (sideFrame.contentWindow !== null) {
+          sideFrame.contentWindow.postMessage(message, window.origin);
+        }
+      }
+
+      // ── 会话标题：iframe 里的插件把 displayTitle 报上来 ───────────
+      window.addEventListener("message", (event) => {
+        if (event.origin !== window.origin) return;
+        const data = event.data;
+        if (data === null || typeof data !== "object") return;
+
+        // 侧栏折叠状态。这条消息每 800 ms 就到一次（那边无条件重报当前真值，好让漏收
+        // 的一次能自愈），所以值没变就直接返回——否则每次都白跑一趟 render。
+        //
+        // 正常路径不走这里，走下面那个同步入口；这条是兜底与自愈用的。
+        if (data.type === "panes:sidebar-state") {
+          setSideCollapsed(data.collapsed === true);
+          return;
+        }
+        // 侧栏底部那几个按钮：菜单必须画在外壳层，在 iframe 里弹会被边界裁掉
+        if (data.type === "panes:sidebar-tool") {
+          const sideRect = sideBody.getBoundingClientRect();
+          runSidebarTool(data.tool, sideRect.right + 6, sideRect.top + (data.y ?? 0));
+          return;
+        }
+        // 侧栏「＋」窗格菜单：同一条老规矩——菜单画在外壳层，别在侧栏那个窄 iframe 里弹。
+        // 旧版客户端发 panes:kinds-menu、新版发 panes:kinds-modal，都开同一个大弹窗。
+        if (data.type === "panes:kinds-menu" || data.type === "panes:kinds-modal") {
+          openKindsModal();
+          return;
+        }
+        if (data.type === "panes:toast") {
+          toast(String(data.text ?? ""), false);
+          return;
+        }
+        // 会话列表格报「当前会话」：记住、登记服务端白名单、广播给所有自制窗格。
+        // 这是「跟随会话」的信号源，见 queueFrameLoad 上方那段注释
+        if (data.type === "panes:current-session") {
+          onCurrentSession(data);
+          return;
+        }
+        if (data.type !== "panes:session-title") return;
+        // 认哪一格发的：contentWindow 的引用比较，跨源也成立。
+        // frame 为 null 的是「插件不在了」的占位格，它没有 iframe、也不会发消息
+        for (const [tabId, tab] of frameEls) {
+          if (tab.frame === null || tab.frame.contentWindow !== event.source) continue;
+          tab.session = data.title;
+          // 标签可能被拖到了别的格子，所以现查它此刻住哪儿；只有它是激活标签才更新标题栏
+          for (const [leafId, record] of paneEls) {
+            const node = findNode(tree, leafId);
+            if (node !== null && node.active === tabId) {
+              record.sessionLabel.textContent = data.title ?? "";
+            }
+          }
+          return;
+        }
+      });
+
+      // ── 放置模式：菜单里选了类型之后，鼠标带着它去挑落点 ──────────
+      // 入口是「点 ＋ 选类型」而不是拖图标，但定位仍要自由，所以选完进这个模式：
+      // 幽灵跟随、经过哪一格就高亮那半边，按一下落定，Esc 取消。
+      let placing = null;
+
+      function beginPlacement(kind) {
+        cancelPlacement();
+        const ghost = document.createElement("div");
+        ghost.className = "ghost";
+        ghost.textContent = `${kindOf(kind).label} —— 点一下放这儿，Esc 取消`;
+        document.body.appendChild(ghost);
+        const hint = document.createElement("div");
+        hint.className = "drop-hint";
+        hint.style.display = "none";
+        stage.appendChild(hint);
+        placing = { kind, ghost, hint, targetId: null, zone: null };
+        document.body.classList.add("is-dragging");
+        window.addEventListener("mousemove", onPlaceMove);
+        window.addEventListener("mousedown", onPlaceDown, true);
+        window.addEventListener("keydown", onPlaceKey, true);
+      }
+
+      function cancelPlacement() {
+        if (placing === null) return;
+        placing.ghost.remove();
+        placing.hint.remove();
+        placing = null;
+        document.body.classList.remove("is-dragging");
+        window.removeEventListener("mousemove", onPlaceMove);
+        window.removeEventListener("mousedown", onPlaceDown, true);
+        window.removeEventListener("keydown", onPlaceKey, true);
+      }
+
+      function onPlaceMove(event) {
+        if (placing === null) return;
+        placing.ghost.style.left = `${event.clientX + 14}px`;
+        placing.ghost.style.top = `${event.clientY + 14}px`;
+        const spot = hitTest(event.clientX, event.clientY);
+        placing.targetId = spot === null ? null : spot.leafId;
+        placing.zone = spot === null ? null : spot.zone;
+        paintHint(placing.hint, spot);
+      }
+
+      function onPlaceKey(event) {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        cancelPlacement();
+      }
+
+      function onPlaceDown(event) {
+        if (placing === null) return;
+        // 用按下这一刻的坐标现算落点，不吃 onPlaceMove 存下来的那份——
+        // 直接点（没先划过去）时那份还是空的，会白按一下没反应
+        const spot = hitTest(event.clientX, event.clientY);
+        if (spot === null) return; // 落在空处不当作放置，继续举着
+        event.preventDefault();
+        event.stopPropagation();
+        const { kind } = placing;
+        cancelPlacement();
+        dropInto(spot.leafId, spot.zone, kind, null, null);
+      }
+
+      // ── 左栏：整个交给 DSH 原生侧栏，外壳只跟着换宽度 ──────────────
+      const side = document.getElementById("side");
+      const sideBody = document.getElementById("sideBody");
+
+      function applySideWidth() {
+        side.style.width = `${sideCollapsed ? SIDE_RAIL : SIDE_EXPANDED}px`;
+        // 折叠时工具条只剩图标。跟宽度同步换，不给动画——理由同上面那段注释
+        side.classList.toggle("is-side-collapsed", sideCollapsed);
+      }
+
+      /**
+       * 换侧栏那一列的宽度。值没变就什么都不做——每 800 ms 会收到一次重报。
+       *
+       * **这个函数要让侧栏 iframe 能同步调到**，理由是一个跨 window 的时序坑：
+       * iframe 里那个 MutationObserver 是微任务、在浏览器绘制之前跑，但它发出的
+       * postMessage 是宏任务，**不保证在同一帧里被处理**。于是中间会漏出一帧——DSH
+       * 已经把内容缩成 54px 的轨，这一列却还是 280 宽，右边露出两百多像素的 AppFrame
+       * 背景色。那一下就是「收起时闪一下」。
+       *
+       * 同源，所以那边可以直接调这个函数：宽度与内容在同一个任务里改完，绘制时两边
+       * 都已到位，没有中间帧。postMessage 那条路留着当兜底与自愈。
+       */
+      function setSideCollapsed(collapsed) {
+        if (collapsed === sideCollapsed) return;
+        sideCollapsed = collapsed;
+        applySideWidth();
+        render();
+      }
+      window.panesSetSideCollapsed = setSideCollapsed;
+
+      function toast(text, bad) {
+        const el = document.createElement("div");
+        el.className = `toast${bad === true ? " is-bad" : ""}`;
+        el.textContent = text;
+        document.body.appendChild(el);
+        window.setTimeout(() => el.remove(), 2600);
+      }
+
+      /** 二级菜单：纯文字，选完进放置模式 */
+      let openMenu = null;
+
+      function closeMenu() {
+        if (openMenu === null) return;
+        openMenu.el.remove();
+        if (openMenu.esc !== undefined) window.removeEventListener("keydown", openMenu.esc, true);
+        window.removeEventListener("mousedown", onMenuOutside, true);
+        openMenu = null;
+      }
+
+      function onMenuOutside(event) {
+        if (openMenu === null) return;
+        if (openMenu.el.contains(event.target)) return;
+        closeMenu();
+      }
+
+      /** ＋「打开其他服务」：居中模态大弹窗，按 原生/第三方 分组，点某一项直接进放置模式 */
+      async function openKindsModal() {
+        if (openMenu !== null) {
+          closeMenu();
+          return;
+        }
+        cancelPlacement();
+        // 打开这一刻正是人要看「有哪些窗格」的时刻——顺手重拉一次清单，
+        // 实例跑着的时候 attach 进来的插件不刷新页面也看得见。
+        await loadKinds();
+
+        const overlay = document.createElement("div");
+        overlay.className = "pp-overlay";
+        const card = document.createElement("div");
+        card.className = "pp-card";
+
+        const head = document.createElement("div");
+        head.className = "pp-head";
+        const title = document.createElement("span");
+        title.className = "pp-title";
+        title.textContent = "打开其他服务";
+        const close = document.createElement("button");
+        close.className = "pp-close";
+        close.type = "button";
+        close.setAttribute("aria-label", "关闭");
+        close.textContent = "×";
+        close.addEventListener("click", () => closeMenu());
+        head.append(title, close);
+
+        const body = document.createElement("div");
+        body.className = "pp-body";
+        const native = PANE_KINDS.filter((k) => (k.group ?? "third") === "native");
+        const third = PANE_KINDS.filter((k) => (k.group ?? "third") === "third");
+        if (PANE_KINDS.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "pp-empty";
+          empty.textContent = "还没有插件注册窗格";
+          body.appendChild(empty);
+        } else {
+          appendGroup(body, "原生窗格", native);
+          appendGroup(body, "第三方窗格", third);
+        }
+
+        card.append(head, body);
+        overlay.append(card);
+        document.body.appendChild(overlay);
+
+        const onKey = (event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          closeMenu();
+        };
+        overlay.addEventListener("mousedown", (event) => {
+          // 点遮罩（卡片外）关闭；点行项不关——那走 btn 的 click 进放置模式
+          if (event.target === overlay) closeMenu();
+        });
+        window.addEventListener("keydown", onKey, true);
+        openMenu = { el: overlay, esc: onKey };
+      }
+
+      function appendGroup(container, titleText, list) {
+        if (list.length === 0) return;
+        const groupTitle = document.createElement("div");
+        groupTitle.className = "pp-group-title";
+        groupTitle.textContent = titleText;
+        container.appendChild(groupTitle);
+        for (const kind of list) container.appendChild(ppItem(kind));
+      }
+
+      function ppItem(kind) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "pp-item";
+        const ico = document.createElement("span");
+        ico.className = "pp-ico";
+        ico.textContent = kind.icon ?? "";
+        const text = document.createElement("span");
+        text.className = "pp-text";
+        const label = document.createElement("span");
+        label.className = "pp-label";
+        label.textContent = kind.label;
+        text.appendChild(label);
+        if (typeof kind.description === "string" && kind.description.length > 0) {
+          const desc = document.createElement("span");
+          desc.className = "pp-desc";
+          desc.textContent = kind.description;
+          text.appendChild(desc);
+        }
+        el.append(ico, text);
+        el.addEventListener("click", () => {
+          closeMenu();
+          beginPlacement(kind.id);
+        });
+        return el;
+      }
+
+      /** 侧栏底部那几个按钮的落点——按钮住在 iframe 里，动作在外壳做 */
+      async function runSidebarTool(tool, x, y) {
+        if (tool === "menu") {
+          await openKindsModal();
+          return;
+        }
+        if (tool === "reset") {
+          seed = 1;
+          tree = defaultTree();
+          for (const [, record] of paneEls) record.el.remove();
+          paneEls.clear();
+          // iframe 现在挂在 stage 下、不随 pane 一起消失，得单独清
+          for (const [, tab] of frameEls) tab.wrap.remove();
+          frameEls.clear();
+          render();
+          return;
+        }
+        if (tool !== "editor") return;
+        try {
+          const res = await fetch("/panes/open-editor", { method: "POST" });
+          const data = await res.json();
+          toast(
+            data.opened === true ? "已让 VS Code 打开工作区" : `打不开：${data.error}`,
+            data.opened !== true,
+          );
+        } catch (error) {
+          toast(`打不开：${String(error)}`, true);
+        }
+      }
+
+      // 左栏内容：谁在描述符上标了 slot: "side" 就装谁，启动那段里定。一个都没有
+      // 就把这个 iframe 整个摘掉，工具条留在原地。
+      const sideFrame = document.createElement("iframe");
+      sideFrame.title = "左栏";
+      sideBody.appendChild(sideFrame);
+
+      applySideWidth();
+      new ResizeObserver(() => render()).observe(stage);
+
+      // 自愈：首屏渲染后若布局里有窗格 kind 不在清单里（插件注册晚于这次 `/panes/kinds`
+      // 拉取的重启竞态），重拉一次清单并重渲，别把一时没注册完的窗格当成「不在了」画成占位。
+      function refreshIfMissingKinds() {
+        const walk = (n) =>
+          n.type === "leaf"
+            ? n.tabs.some((t) => kindOf(t.kind).missing)
+            : walk(n.a) || walk(n.b);
+        if (!walk(tree)) return;
+        loadKinds().then(() => render());
+      }
+
+      // 指纹必须在**任何** iframe 落 src 之前拿到，否则第一批格子仍会吃到旧缓存。
+      // render() 里会给新格子排队加载，所以它也得等在这后面。
+      // （这个 script 不是 module，顶层 await 是语法错误，只能挂在 then 上。）
+      // 窗格清单也得在第一批格子渲染之前拿到，否则布局里那些插件注册的窗格会被当成
+      // 「不在了」画成占位，然后再也没人去纠正它。
+      Promise.all([loadInstanceKey(), loadKinds()]).then(() => {
+        // 头一次打开（没有存档）时默认树那一格还是空的——`loadState` 跑在清单回来
+        // 之前。清单到了，把它换成头一种。
+        if (tree.type === "leaf" && tree.tabs.length === 1 && tree.tabs[0].kind === "") {
+          tree = defaultTree();
+        }
+
+        // 左栏内容是**可选**的，而且外壳不认识任何具体窗格 id：谁在描述符上标了
+        // `slot: "side"` 谁就能当左栏。一个都没有就空着——工具条在外壳自己身上，
+        // 左栏空不空都不影响操作。
+        const sideKind = PANE_KINDS.find((k) => k.slot === "side");
+        if (sideKind === undefined) {
+          sideFrame.remove();
+        } else {
+          queueFrameLoad(sideFrame, paneSrc(sideKind.id));
+        }
+        render();
+        // 插件注册晚于清单拉取时会先画出「窗格不在了」，这里补一次自检重拉
+        refreshIfMissingKinds();
+
+        // 普通界面点「＋」里不能切页签的窗格 → 跳 /panes?place=<id>，外壳接到后直接进放置
+        // 模式；用 replaceState 把参数抹掉，免得刷新又进一次放置。
+        const placeParam = new URLSearchParams(location.search).get("place");
+        if (placeParam !== null && PANE_KINDS.some((k) => k.id === placeParam)) {
+          window.history.replaceState(null, "", location.pathname);
+          beginPlacement(placeParam);
+        }
+      });
+    </script>
+  </body>
+</html>
