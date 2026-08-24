@@ -1,0 +1,5 @@
+{
+  "kind": "插件工位",
+  "purpose": "god-panes UI 仓：窗格工作台（panes 服务 + native-views 原生窗格/业务页签）从 god-plugin-base 拆出，独立仓、一仓两插件、列车制发版",
+  "createdAt": "2026-08-25T00:03:47.051+08:00"
+}

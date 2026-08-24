@@ -1,0 +1,22 @@
+{
+  "name": "god-dsh-panes",
+  "version": "0.11.0",
+  "description": "panes 服务：窗格工作台——画布/外壳(shell.html)/窗格登记//panes/workspaces 白名单/theme.css，插件的 UI 底座服务。从 god-plugin-base 拆出",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./node/plugin/index.ts",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,0 +1,3 @@
+# 本仓做窗格工作台 UI：panes 服务 + native-views。
+# cordis.patch.yml 占位——待 panes 服务/native-views 全量搬入后，按 base 仓同款填充
+# （hmr 常驻条 + 本仓各成员的 consumes 块）。发版/上岗走 god-dshi 自动写，勿手改。

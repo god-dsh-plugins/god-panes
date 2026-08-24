@@ -1,0 +1,29 @@
+{
+  "name": "god-pane-native-views",
+  "version": "0.3.0",
+  "description": "DSH 原生视图窗格：把 DSH 自己的界面裁成一块块 + 把第三方业务窗格注册成原生视图页签，经 panes 服务挂进窗格工作台。从 god-plugin-base 拆出",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "exports": {
+    ".": "./node/plugin/index.ts",
+    "./client": "./node/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ],
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

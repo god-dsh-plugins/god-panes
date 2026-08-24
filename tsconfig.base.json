@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    /* 严格度基线：全开，不按成员调档。strict 一条打开八项，其中 useUnknownInCatchVariables
+     * 意味着 catch 到的值是 unknown、不能直接读 .message */
+    "strict": true,
+
+    /* strict 不含、但代价极低的三条。新项目从一开始就带上，别等存量堆起来再迁 */
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true,
+
+    /* 声而不用当场拦——跟 oxlint 的 no-unused-vars 是两道独立门禁，互不替代 */
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+
+    /* 下标访问一律 possibly undefined，逼着每处都判空或写清为什么不可能空 */
+    "noUncheckedIndexedAccess": true,
+
+    /* 每个文件独立转译——打包器逐文件处理，不做跨文件类型推断 */
+    "isolatedModules": true,
+    /* 不检查依赖包自带的类型声明：那些错我们修不了，只会淹没自己的错 */
+    "skipLibCheck": true,
+
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+
+    /* 类型检查与转译彻底分家：产物由打包器出，这里只做门禁 */
+    "noEmit": true
+  }
+}

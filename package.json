@@ -1,0 +1,31 @@
+{
+  "name": "god-panes",
+  "version": "0.0.0",
+  "description": "god-panes UI 仓：窗格工作台——panes 服务（画布/外壳/窗格登记/白名单）+ native-views（原生窗格/原生业务页签），从 god-plugin-base 拆出，独立 tag、列车制发版",
+  "type": "module",
+  "private": true,
+  "workspaces": [
+    "panes",
+    "native-views"
+  ],
+  "scripts": {
+    "check": "oxlint .",
+    "check:fix": "oxlint . --fix",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.1",
+    "@deepseek-ai/dsh-host-webserver": "0.1.0-rc.8",
+    "@deepseek-ai/dsh-tools": "0.1.0-rc.8",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.18",
+    "oxlint": "1.76.0",
+    "oxlint-tsgolint": "7.0.2001",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.10"
+  }
+}
