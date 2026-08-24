@@ -12,7 +12,7 @@
     "check": "oxlint .",
     "check:fix": "oxlint . --fix",
     "typecheck": "npm run typecheck --workspaces",
-    "test": "vitest run"
+    "test": "vitest run --configLoader=native"
   },
   "engines": {
     "node": ">=24"
