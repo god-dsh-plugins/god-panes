@@ -10,6 +10,17 @@
  * （视图环 `only:` 一次只渲染一个、store 按 scope 缓存）在这里通通不成立，两格各看各的、
  * 互不干扰。这也是为什么工作台走 iframe 而不是在一个 runtime 里排版。
  *
+ * **跟随会话分两条链，别搞混**：
+ *
+ * - **原生格**（本文件裁出来的那几种，各自是一份完整 DSH 前端）靠 `storage` 事件跟随。
+ *   宿主把「当前会话选择」整值 JSON 持久化在 `localStorage['dsh.sessions.current']`，
+ *   同源 iframe 共享这把钥匙——会话列表格里点一下会话，宿主写这个键，**别的**格子的
+ *   window 收到 `storage` 事件，照着 `ctx.sessions.open` / `openSubagent` 跟过去。
+ *   这条链不经过外壳：外壳既碰不到别人的 localStorage，也没有「替某一格选会话」的接口
+ * - **第三方窗格**（files / git / 星轨 / 图这类自制页面）不在 DSH runtime 里、没有
+ *   `ctx.sessions` 可用，走外壳转播：会话列表格 `postMessage` 报 `panes:current-session`
+ *   （里面带 cwd），外壳登记白名单后广播 `panes:set-workspace`，它们把读根切过去
+ *
  * 直接开 `/` 的人只多一件事：侧栏底部多一个「窗格工作台」按钮。普通浏览器标签页里
  * 点了新开标签页去 `/panes`；Chrome --app 独立窗口（display-mode: standalone）没有
  * 标签栏可开，原地打开——没有这个入口的话工作台是个只有敲对了地址才找得到的地方。
@@ -122,8 +133,21 @@ window.__ModuleLoader__.load({
       { key: "sessions.list.getSnapshot", get: (ctx) => ctx.sessions?.list?.getSnapshot },
       { key: "sessions.list.subscribe", get: (ctx) => ctx.sessions?.list?.subscribe },
       { key: "sessions.open", get: (ctx) => ctx.sessions?.open },
+      { key: "sessions.openSubagent", get: (ctx) => ctx.sessions?.openSubagent },
       { key: "layout.openDetails", get: (ctx) => ctx.layout?.openDetails },
     ];
+
+    /**
+     * 宿主持久化「当前会话选择」的 localStorage 键，整值是一份 JSON：
+     * `{ sessionId, subagentAddress? }`（`subagentAddress` 形如
+     * `{ parentSessionId, childSessionId, mode }`）。
+     *
+     * 这是**跟随会话在原生格这一侧的唯一通道**：同源的几个 iframe 共享同一份
+     * localStorage，宿主一写，别的 window 就收到 `storage` 事件。注意 `storage`
+     * **只在别的 window 上触发**——写这个键的那一格自己收不到，而且写入同值不触发，
+     * 所以不必担心自己跟自己打转。
+     */
+    const SESSION_SELECTION_KEY = "dsh.sessions.current";
 
     /**
      * 窗格类型的取值表：外壳页面用 `/?pane=<kind>` 告诉这个实例「你这一格只管显示什么」。
@@ -871,8 +895,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      *
      * 工作台里多个完整前端格各连各的会话，没有天然的「当前会话」；用户点会话发生在
      * 会话列表那一格，它内部的 selection 就是权威信号源。外壳收到后登记服务端白名单、
-     * 转播给文件类自制窗格（files / git / 星轨 / 图），它们把读根切到该会话的文件夹——
-     * 「跟随会话」整条链的源头就是这里。
+     * 转播给文件类自制窗格（files / git / 星轨 / 图），它们把读根切到该会话的文件夹。
+     *
+     * **这条只喂第三方窗格。** 原生格（对话 / 轨迹 / 输入框…）不看它——它们在同一份
+     * localStorage 上靠 `storage` 事件跟随，见 `followSessionSelection`。这条载的是 cwd
+     * 而不是会话 id，正是因为收方不在 DSH runtime 里、只认「哪个文件夹」。
      *
      * 上报 `{ sessionId, cwd, title }`。cwd 在会话列表投影里恒有值，取不到就干脆不上报
      * ——没有文件夹的信号没有意义。
@@ -919,12 +946,114 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
+     * 解析宿主持久化的那份「当前会话选择」。
+     *
+     * 这份 JSON 是宿主写的、格式跟着宿主版本走，所以**解析不出来一律回 null**：这一格
+     * 顶多不跟随，不该让整个 client 插件炸在一个读值上。
+     *
+     * @param {unknown} raw 原始 JSON 串（localStorage 的值，或 storage 事件的 newValue）
+     * @returns {{ sessionId: string | null, subagentAddress: any }} 认不出的那半边是 null
+     */
+    function parseSessionSelection(raw) {
+      const empty = { sessionId: null, subagentAddress: null };
+      if (typeof raw !== "string" || raw === "") return empty;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return empty;
+      }
+      if (parsed === null || typeof parsed !== "object") return empty;
+      const sessionId =
+        typeof parsed.sessionId === "string" && parsed.sessionId !== "" ? parsed.sessionId : null;
+      const address = parsed.subagentAddress;
+      const ok =
+        address !== null &&
+        typeof address === "object" &&
+        typeof address.parentSessionId === "string" &&
+        address.parentSessionId !== "" &&
+        typeof address.childSessionId === "string" &&
+        address.childSessionId !== "";
+      return { sessionId, subagentAddress: ok ? address : null };
+    }
+
+    /**
+     * 读此刻持久化着的那份选择。
+     *
+     * `localStorage` 整个访问都包在 try 里：隐私模式 / 三方 cookie 被禁时连读属性都会抛。
+     *
+     * @returns {{ sessionId: string | null, subagentAddress: any }}
+     */
+    function readSessionSelection() {
+      try {
+        return parseSessionSelection(window.localStorage.getItem(SESSION_SELECTION_KEY));
+      } catch {
+        return { sessionId: null, subagentAddress: null };
+      }
+    }
+
+    /**
+     * **原生格跟随会话**：会话列表格里点了别的会话，这一格跟着切过去。
+     *
+     * 工作台里每一格都是一份独立的 DSH 前端，各连各的会话——用户点左边那格的会话列表，
+     * 对话 / 轨迹 / 输入框那几格不会自己知道。宿主把当前会话选择整值持久化在
+     * `localStorage['dsh.sessions.current']`，同源 iframe 共享，于是这里只要盯
+     * `storage` 事件就够了：谁写的不重要，写的是什么才重要。
+     *
+     * **不用外壳转播那条线**（`panes:current-session` → `panes:set-workspace`）：那条是
+     * 给第三方窗格准备的，载荷是 cwd 而不是会话 id，外壳也没有替某一格调
+     * `ctx.sessions.open` 的手。原生格自己有 `ctx.sessions`，直接切最短。
+     *
+     * 三条静默跳过（都不是错，报出来只会刷屏）：
+     *
+     * - 解析不出来 / 没有 sessionId：宿主换了格式，或者这个键被清空了
+     * - id 不在自己的会话列表里：这一格的列表还没就绪，或者那个会话对它不可见
+     * - 已经就是当前会话：`open` 一次同 id 会白跑一趟切换
+     *
+     * 带 `subagentAddress` 的走 `openSubagent`——子代理会话只能靠「父 + 子」这对地址打开，
+     * 拿子会话 id 走 `open` 打不到那个视图。
+     *
+     * @param {any} ctx 客户端根上下文
+     */
+    function followSessionSelection(ctx) {
+      const apply = (raw) => {
+        const selection = parseSessionSelection(raw);
+        if (selection.subagentAddress !== null) {
+          ctx.sessions.openSubagent(selection.subagentAddress);
+          return;
+        }
+        if (selection.sessionId === null) return;
+        const snapshot = ctx.sessions.list.getSnapshot();
+        if (snapshot.byId[selection.sessionId] === undefined) return;
+        if (snapshot.current === selection.sessionId) return;
+        ctx.sessions.open(selection.sessionId);
+      };
+      const onStorage = (event) => {
+        if (event.key !== SESSION_SELECTION_KEY) return;
+        apply(event.newValue);
+      };
+      // 走 ctx.effect 注册：插件卸载 / 热重载时这个监听器要跟着摘掉，不然新旧两份
+      // 一起响应同一个 storage 事件
+      ctx.effect(() => {
+        window.addEventListener("storage", onStorage);
+        return () => window.removeEventListener("storage", onStorage);
+      }, "god-pane-native-views: 跟随会话选择");
+    }
+
+    /**
      * 启动跳过 hero。宿主的启动选择只会连**空白**会话（`connectWorkspace` 复用或新建
      * blank），于是首屏必然是 hero；这条反过来——列表就绪后挑最近一个有内容的会话打开。
      * 已经落在对话页上就不抢，一个有内容的会话都没有时什么也不做（只能停在 hero）。
      *
      * 每一格是独立实例、各自做各自的启动选择，不拽一把的话第二格会连上一个空白会话，
      * 而 hero 相位下页头整块不渲染、页签也就不存在、切视图无从谈起。
+     *
+     * **持久化里有可用选择时这条整个让位。** 跟随会话跑起来之后，
+     * `localStorage['dsh.sessions.current']` 里躺着的就是用户上次点的那个会话——这时候
+     * 再去挑「最近一个非空会话」是自作主张：刷新一格就跳到别的会话上、跟旁边几格散开。
+     * 只有那份持久化不可用（没有、认不出、id 不在列表里、指着一个空白会话）时才轮到
+     * 这条兜底。判据里的「非空白」不能省：宿主的启动选择连的正是空白会话，它也会被
+     * 写进持久化，认它就等于没跳过 hero。
      *
      * @param {any} ctx 客户端根上下文
      * @returns {() => void} 注销
@@ -936,6 +1065,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         if (settled) return;
         const snap = list.getSnapshot();
         if (snap.phase !== "ready") return;
+        const persisted = readSessionSelection().sessionId;
+        if (persisted !== null && snap.byId[persisted]?.blank === false) {
+          settled = true;
+          return;
+        }
         const current = snap.current;
         if (current !== null && current !== undefined && snap.byId[current]?.blank === false) {
           settled = true;
@@ -1148,6 +1282,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 
       reportSessionTitle(ctx);
       installSkipHero(ctx);
+      // 跟随会话：会话列表格里点了别的会话，这一格跟着切。**每一种模式都挂**，
+      // 包括会话列表格自己——它是写这个键的那一方，storage 事件不在自己的 window 上
+      // 触发，挂了也不会自己跟自己打转。自检那一格在上面就返回了，它验的是「界面还是
+      // 不是原来那个形状」，中途换会话只会把 DOM 搅乱
+      followSessionSelection(ctx);
 
       // details 列出厂宽度是 0，不喊它开就是一条看不见的缝。但**不能在 apply 期直接调**：
       // LayoutController 的面板动作要等 AppFrame 挂载后才接线，早调会抛

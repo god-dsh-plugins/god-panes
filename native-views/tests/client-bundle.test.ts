@@ -127,6 +127,110 @@ function fakeHostRequire(name: string): unknown {
   };
 }
 
+/** 一个会记事的假浏览器面：谁挂了监听、往外壳发了什么、localStorage 里躺着什么 */
+interface Wired {
+  /** 按事件名分桶的监听器，用来手动放一个 storage 事件进去 */
+  listeners: Record<string, ((event: unknown) => void)[]>;
+  /** `window.parent.postMessage` 收到的全部消息，按序 */
+  posted: Record<string, unknown>[];
+  /** 塞进 loadBundle 的 windowExtra */
+  extra: Record<string, unknown>;
+}
+
+/**
+ * @param store localStorage 的初始内容（只读得到，bundle 不写它）
+ * @returns 记事面 + 要塞给假 window 的那几样
+ */
+function wiredWindow(store: Record<string, string> = {}): Wired {
+  const listeners: Record<string, ((event: unknown) => void)[]> = {};
+  const posted: Record<string, unknown>[] = [];
+  const extra = {
+    addEventListener(type: string, fn: (event: unknown) => void): void {
+      const bucket = listeners[type] ?? [];
+      bucket.push(fn);
+      listeners[type] = bucket;
+    },
+    removeEventListener(type: string, fn: (event: unknown) => void): void {
+      listeners[type] = (listeners[type] ?? []).filter((one) => one !== fn);
+    },
+    parent: {
+      postMessage(message: Record<string, unknown>): void {
+        posted.push(message);
+      },
+    },
+    localStorage: {
+      getItem: (key: string): string | null => store[key] ?? null,
+    },
+  };
+  return { listeners, posted, extra };
+}
+
+/** 会记事的假 sessions 服务 */
+interface SessionSpy {
+  ctx: Record<string, unknown>;
+  /** `sessions.open` 收到的 id，按序 */
+  opened: string[];
+  /** `sessions.openSubagent` 收到的地址，按序 */
+  subagents: unknown[];
+  /** 换掉 `list.getSnapshot()` 的返回值 */
+  snapshot: { value: Record<string, unknown> };
+  /** 触发一次 `list.subscribe` 的回调（模拟会话列表变动） */
+  notify: () => void;
+}
+
+/**
+ * `ctx.effect` 在这里是**真跑**的（调一次工厂）——跟随会话那条监听就挂在 effect 里，
+ * 不跑就什么都测不到。
+ *
+ * @param initial 列表快照的初始值
+ * @returns 假 ctx 与它记下的账
+ */
+function sessionCtx(initial: Record<string, unknown>): SessionSpy {
+  const opened: string[] = [];
+  const subagents: unknown[] = [];
+  const subs: (() => void)[] = [];
+  const snapshot = { value: initial };
+  const ctx = {
+    slots: {
+      inject: (_name: string, factory: () => unknown[]): void => {
+        factory();
+      },
+      register: (): (() => void) => (): void => {},
+    },
+    sessions: {
+      list: {
+        getSnapshot: (): Record<string, unknown> => snapshot.value,
+        subscribe: (fn: () => void): (() => void) => {
+          subs.push(fn);
+          return (): void => {};
+        },
+      },
+      open: (id: string): void => {
+        opened.push(id);
+      },
+      openSubagent: (address: unknown): void => {
+        subagents.push(address);
+      },
+    },
+    layout: { openDetails: (): void => {} },
+    effect: (fn: () => unknown): void => {
+      fn();
+    },
+  };
+  return {
+    ctx,
+    opened,
+    subagents,
+    snapshot,
+    notify: (): void => {
+      for (const fn of subs) fn();
+    },
+  };
+}
+
+/** 宿主持久化「当前会话选择」的那把钥匙，同源 iframe 共享 */
+const SELECTION_KEY = "dsh.sessions.current";
+
 describe("client bundle", () => {
   it("顶层执行完必须把自己注册进模块表", () => {
     const registered = loadBundle("");
@@ -299,5 +403,75 @@ describe("client bundle", () => {
     onClick?.();
     expect(openCalls).toEqual([]);
     expect(location.href).toBe("/panes");
+  });
+
+  // ── 跟随会话 ────────────────────────────────────────────────────
+  // 工作台左边那格点了别的会话，对话 / 轨迹 / 输入框几格得跟着切。走的是宿主持久化
+  // 选择那把钥匙（同源 iframe 共享 localStorage，别的 window 写它就来 storage 事件），
+  // 不是外壳转播——外壳那条载的是 cwd，喂的是第三方窗格。
+
+  it("原生格跟着 storage 事件切会话", () => {
+    const wired = wiredWindow({ [SELECTION_KEY]: JSON.stringify({ sessionId: "s1" }) });
+    const registered = loadBundle("?pane=chat", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["s1", "s2"],
+      byId: { s1: { blank: false }, s2: { blank: false } },
+      current: "s1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+
+    const onStorage = wired.listeners["storage"] ?? [];
+    expect(onStorage.length).toBe(1);
+    // 持久化里 s1 可用，installSkipHero 让位、一个 open 都不该发
+    expect(spy.opened).toEqual([]);
+
+    onStorage[0]?.({ key: SELECTION_KEY, newValue: JSON.stringify({ sessionId: "s2" }) });
+    expect(spy.opened).toEqual(["s2"]);
+
+    // 别的键、解析不出来的值、不在列表里的 id——一律静默跳过，不是错
+    onStorage[0]?.({ key: "别的键", newValue: JSON.stringify({ sessionId: "s1" }) });
+    onStorage[0]?.({ key: SELECTION_KEY, newValue: "{ 不是 JSON" });
+    onStorage[0]?.({ key: SELECTION_KEY, newValue: JSON.stringify({ sessionId: "查无此会话" }) });
+    expect(spy.opened).toEqual(["s2"]);
+  });
+
+  it("带 subagentAddress 的选择走 openSubagent——子会话 id 用 open 打不开那个视图", () => {
+    const wired = wiredWindow();
+    const registered = loadBundle("?pane=trajectory", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({ ids: [], byId: {}, current: null, phase: "ready" });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+
+    const address = { parentSessionId: "p1", childSessionId: "c1", mode: "continuable" };
+    wired.listeners["storage"]?.[0]?.({
+      key: SELECTION_KEY,
+      newValue: JSON.stringify({ sessionId: "c1", subagentAddress: address }),
+    });
+    expect(spy.subagents).toEqual([address]);
+    // 子会话大多不在自己的 byId 里，走 open 那条只会静默跳过——这里钉死它没被调
+    expect(spy.opened).toEqual([]);
+  });
+
+  it("storage 报的就是当前那个会话时不重复 open", () => {
+    const wired = wiredWindow();
+    const registered = loadBundle("?pane=chat", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["s1"],
+      byId: { s1: { blank: false } },
+      current: "s1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    // 持久化是空的、当前会话非空白 —— installSkipHero 认这一条，也不 open
+    expect(spy.opened).toEqual([]);
+
+    wired.listeners["storage"]?.[0]?.({
+      key: SELECTION_KEY,
+      newValue: JSON.stringify({ sessionId: "s1" }),
+    });
+    expect(spy.opened).toEqual([]);
   });
 });
