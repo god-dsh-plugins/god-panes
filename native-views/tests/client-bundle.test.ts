@@ -120,6 +120,8 @@ interface WorkbenchInternals {
     stageRect: { left: number; top: number } | null,
     nudge: number,
   ) => { left: number; top: number };
+  passedThreshold: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean;
+  DRAG_THRESHOLD: number;
   paneSrc: (src: string, instanceKey: string) => string;
   computeLayout: (
     node: unknown,
@@ -1512,6 +1514,32 @@ describe("拖拽幽灵的坐标：视口坐标要减掉 stage 的左上角", () 
     expect(ghostStyle({ x: 100, y: 100 }, null, 12)).toEqual({ left: 112, top: 112 });
     // 「＋」选完那一刻还没动过鼠标，placing 的 x/y 是 0
     expect(ghostStyle(null, { left: 280, top: 0 }, 14)).toEqual({ left: -266, top: 14 });
+  });
+});
+
+describe("拖标签要先走够一段距离", () => {
+  // 老写法 mousedown 那一刻就进拖拽态、第一个 mousemove 就出幽灵——手一抖就在拖，而这排
+  // 东西最常用的操作是「点一下切到这个标签」。
+  it("5px 不算拖，6px 才算；按下没动过更不算", () => {
+    const { passedThreshold, DRAG_THRESHOLD } = loadInternals();
+    expect(DRAG_THRESHOLD).toBe(6);
+    const origin = { x: 100, y: 100 };
+    // 按下即松：一个像素都没走，onUp 里那条 `if (!lifted) return` 就是认这个
+    expect(passedThreshold(origin, origin)).toBe(false);
+    expect(passedThreshold(origin, { x: 105, y: 100 })).toBe(false);
+    expect(passedThreshold(origin, { x: 106, y: 100 })).toBe(true);
+    // 反方向、纵向一视同仁
+    expect(passedThreshold(origin, { x: 100, y: 94 })).toBe(true);
+    expect(passedThreshold(origin, { x: 95, y: 100 })).toBe(false);
+  });
+
+  it("判的是欧氏距离，不是「哪个轴走得多」", () => {
+    const { passedThreshold } = loadInternals();
+    const origin = { x: 0, y: 0 };
+    // 两轴各走 4px：斜边 5.66，不够
+    expect(passedThreshold(origin, { x: 4, y: 4 })).toBe(false);
+    // 各走 5px：斜边 7.07，够了。按轴判的话 45° 方向要走出 8.5px 才起拖，手感是歪的
+    expect(passedThreshold(origin, { x: 5, y: 5 })).toBe(true);
   });
 });
 

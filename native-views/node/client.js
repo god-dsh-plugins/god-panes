@@ -1372,6 +1372,14 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     /** 落点判定：离边多近算「往这边分割」，中间区域算「加为标签」 */
     const EDGE = 0.25;
     /**
+     * 拖标签的最小位移（px）。没走够这么远就当一次**普通点击**，不进拖拽态。
+     *
+     * 老写法在 mousedown 那一刻就进拖拽态、第一个 mousemove 就出幽灵——手一抖就在拖，
+     * 而「点一下切到这个标签」是这排东西最常用的操作。6px 是各家编辑器的老数字：小到
+     * 感觉不出延迟，大到能把手抖挡在外面。
+     */
+    const DRAG_THRESHOLD = 6;
+    /**
      * 格子标签栏高度（px）。
      *
      * 32 是照 VS Code 那排页签定的：标签本体 26px（`margin: 3px 2px`）加上下各 3px 的
@@ -2535,20 +2543,32 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         (event, leaf, tab) => {
           if (event.button !== 0) return;
           event.preventDefault();
+          // 按下就把这一格切到这个标签——「点一下选中它」跟拖不拖没关系，得立刻兑现
           leaf.active = tab.id;
           rerender();
-          const state = { leafId: leaf.id, tabId: tab.id, kind: tab.kind, x: event.clientX, y: event.clientY, spot: null };
-          setDrag(state);
+          const origin = { x: event.clientX, y: event.clientY };
+          const state = { leafId: leaf.id, tabId: tab.id, kind: tab.kind, x: origin.x, y: origin.y, spot: null };
+          // **先不进拖拽态**：走够 DRAG_THRESHOLD 才 setDrag（那一刻才盖 shield、才出幽灵）。
+          // 老写法 mousedown 就进，手一抖就在拖，而这排东西最常用的操作是点一下切标签
+          let lifted = false;
           const onMove = (moveEvent) => {
-            const spot = hitTest(moveEvent.clientX, moveEvent.clientY);
-            setDrag({ ...state, x: moveEvent.clientX, y: moveEvent.clientY, spot });
+            const point = { x: moveEvent.clientX, y: moveEvent.clientY };
+            if (!lifted) {
+              if (!passedThreshold(origin, point)) return;
+              lifted = true;
+            }
+            const spot = hitTest(point.x, point.y);
+            setDrag({ ...state, x: point.x, y: point.y, spot });
             state.spot = spot;
-            state.x = moveEvent.clientX;
-            state.y = moveEvent.clientY;
+            state.x = point.x;
+            state.y = point.y;
           };
           const onUp = () => {
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
+            // 没抬起来过 = 一次普通点击：落点逻辑一个字都不跑（跑了就会把标签挪到
+            // 它自己那一格的末尾——看起来像「点一下顺序变了」这种没法解释的怪事）
+            if (!lifted) return;
             setDrag(null);
             drop(state.spot, state.kind, state.leafId, state.tabId);
           };
@@ -2851,6 +2871,20 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         return tabId;
       }
       return null;
+    }
+
+    /**
+     * 位移够不够启动一次拖拽。
+     *
+     * 判的是**欧氏距离**，不是「哪个轴走得多」：斜着挪的手感跟直着挪该是一样的，按轴判
+     * 会让 45° 方向要走出 8.5px 才起拖。
+     *
+     * @param {{x: number, y: number}} from 按下那一刻的坐标
+     * @param {{x: number, y: number}} to 此刻的坐标
+     * @returns {boolean} 走够 `DRAG_THRESHOLD` 了没有
+     */
+    function passedThreshold(from, to) {
+      return Math.hypot(to.x - from.x, to.y - from.y) >= DRAG_THRESHOLD;
     }
 
     /**
@@ -3197,6 +3231,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       pickWorkspace,
       hintStyle,
       ghostStyle,
+      passedThreshold,
+      DRAG_THRESHOLD,
       routeSessionTitle,
       // 一个格子里画什么全在这一个组件里判（三类内容各走各的），而它**没有 hook**——
       // 门禁可以当普通函数直接调，验「组件形态拿到的 props 是不是那几样」
