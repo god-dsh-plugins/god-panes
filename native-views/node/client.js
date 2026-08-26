@@ -5,26 +5,42 @@
  * （god-dsh-plugin-base）一条都不吃——这正是两者分家的理由：DSH 前端改个类名该只打断这里，
  * 不该惊动那块画布，更不该惊动装了画布的所有人。
  *
- * 外壳页面（`/panes`）把每一格做成一个 iframe，地址是 `/?pane=<类型>`。每一格因此是
- * **一份独立的浏览器端 runtime**——同一个 DSH 进程的另一个前端连接。单实例里那些限制
- * （视图环 `only:` 一次只渲染一个、store 按 scope 缓存）在这里通通不成立，两格各看各的、
- * 互不干扰。这也是为什么工作台走 iframe 而不是在一个 runtime 里排版。
+ * ## v2：外壳也住在这个文件里
  *
- * **跟随会话分两条链，别搞混**：
+ * `?pane=workbench` 是**工作台本体**，不是一种窗格：它接管宿主的 `conversation` 座
+ * （single、session-maybe、`priority: -1`），整个中间列变成工作台的 stage——布局树、
+ * 分割线、标签栏、「＋」弹窗、拖拽落定全在这里画，用的是宿主原装的 React 与
+ * primitives。v1 那张门外的静态页 `shell.html` 已经退役（门外的页面永远拿不到宿主的
+ * 平台模块），`/panes` 只剩一条 302 送到这里。
  *
- * - **原生格**（本文件裁出来的那几种，各自是一份完整 DSH 前端）靠 `storage` 事件跟随。
- *   宿主把「当前会话选择」整值 JSON 持久化在 `localStorage['dsh.sessions.current']`，
- *   同源 iframe 共享这把钥匙——会话列表格里点一下会话，宿主写这个键，**别的**格子的
- *   window 收到 `storage` 事件，照着 `ctx.sessions.open` / `openSubagent` 跟过去。
- *   这条链不经过外壳：外壳既碰不到别人的 localStorage，也没有「替某一格选会话」的接口
- * - **第三方窗格**（files / git / 星轨 / 图这类自制页面）不在 DSH runtime 里、没有
- *   `ctx.sessions` 可用，走外壳转播：会话列表格 `postMessage` 报 `panes:current-session`
- *   （里面带 cwd），外壳登记白名单后广播 `panes:set-workspace`，它们把读根切过去
+ * 接管 `conversation` 而不是 `shell.overlay`：stage 的尺寸由 AppFrame 那条让步链求解器
+ * 给，随侧栏折叠自动推挤，不用量任何坐标。代价是要守 slot-probe 记下的三条硬规则，
+ * 其中最要命的一条见 `WORKBENCH_ROOT_STYLE` 那段注释。
  *
- * 直接开 `/` 的人只多一件事：侧栏底部多一个「窗格工作台」按钮。普通浏览器标签页里
- * 点了新开标签页去 `/panes`；Chrome --app 独立窗口（display-mode: standalone）没有
- * 标签栏可开，原地打开——没有这个入口的话工作台是个只有敲对了地址才找得到的地方。
- * 除此之外不受任何影响，没有 `?pane=` 参数就不裁任何东西。
+ * ## 格子里装什么：两种形态
+ *
+ * - **原生视图格**（对话 / 轨迹 / 输入框 / 工具详情 / 完整界面 / 契约自检）仍是
+ *   `<iframe src="/?pane=<kind>">`——**这是 `conversation.view` 那个视图环逼的**：一个
+ *   runtime 一次只渲染选中的那一个 view，想同屏并排看对话与轨迹，只能各给一份 runtime。
+ *   每一格因此是同一个 DSH 进程的另一个前端连接，两格各看各的、互不干扰
+ * - **组件形态格**（星轨 / 图这类第三方）由 `paneViews` 服务登记一个 React 组件，
+ *   stage 直接渲染它，**零 iframe**——跟外壳同一棵树、同一批 primitives。
+ *   静态页形态（Node 侧 `panes.register` 报的 `src`）仍然支持，用 iframe 装
+ *
+ * ## 跟随会话分两条链，别搞混
+ *
+ * - **原生格**（各自是一份完整 DSH 前端）靠 `storage` 事件跟随。宿主把「当前会话选择」
+ *   整值 JSON 持久化在 `localStorage['dsh.sessions.current']`，同源 iframe 共享这把
+ *   钥匙——原生侧栏里点一下会话，宿主写这个键，**别的**格子的 window 收到 `storage`
+ *   事件，照着 `ctx.sessions.open` / `openSubagent` 跟过去。这条链不经过 stage
+ * - **静态页形态的第三方窗格**不在 DSH runtime 里、没有 `ctx.sessions` 可用，走 stage
+ *   转播：stage 自己就在 runtime 里，从 `useSessions` 读到 cwd，登记白名单后
+ *   `postMessage` 一条 `panes:set-workspace` 给那些 iframe。
+ *   **组件形态不走这条**——它的 cwd 是 props，直接就有
+ *
+ * 直接开 `/` 的人只多两件事：侧栏底部一个「窗格工作台」按钮（原地切到
+ * `/?pane=workbench`，工作台里同一枚钮切回 `/`），以及「对话 / 轨迹」旁边那排第三方
+ * 业务页签。除此之外不受任何影响，没有 `?pane=` 参数就不裁任何东西。
  *
  * 这个文件是手写的模块表条目，不经打包器：`require` 由宿主传入，拿到的是宿主内建的模块
  * （React 就是这么来的），**不是 Node 的 require，也不能靠 npm 补依赖**。
@@ -42,8 +58,37 @@ window.__ModuleLoader__.load({
 
     const React = hostRequire("react");
     const h = React.createElement;
-    /** 往外壳发消息用的 targetOrigin。外壳与各格同源，这里就是自己的 origin。 */
+    /** 往 stage 发消息用的 targetOrigin。stage 与各格同源，这里就是自己的 origin。 */
     const shellOrigin = window.origin;
+
+    /**
+     * 问宿主要一个**可有可无**的平台模块。
+     *
+     * 模块表 `require` 对认不出的种子词是**抛错**，而 primitives 那一批是宿主 shell 共享
+     * 进模块表的（`packages/client/web/src/platform.ts` 的 `PLATFORM_MODULES`）——共享清单
+     * 是宿主版本的函数，不是我们能锁的。要不到就降级成自己画的朴素控件，别让整个 client
+     * 插件炸在一句 require 上（那样整页只剩 "Failed to load plugins"）。
+     *
+     * @param {string} name 模块种子词
+     * @returns {any} 拿到的模块；要不到是 null
+     */
+    function optionalModule(name) {
+      try {
+        return hostRequire(name) ?? null;
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * 宿主原装的 UI 零件。**工作台的弹窗 / 按钮 / toast 用的就是它们**——同一批组件、
+     * 同一套 `--dsw-alias-*` token，明暗主题切换整页一致，不必自己再对一遍色。
+     *
+     * 拿不到时各处有朴素兜底（见 `Fallback*`）。slot-probe 当年查启动图的动态包表、
+     * 判定这个包「模块表 require 不到」——那份结论**是错的**，它查错了表；契约自检格里
+     * 的「模块表探针」就是为了让这种误判当场现形。
+     */
+    const primitives = optionalModule("@deepseek-ai/dsh-client-ui-primitives") ?? {};
 
     /**
      * 这一格把 DSH 界面裁成一块，靠的全是宿主 DOM 的形状。**这份清单就是那些依赖。**
@@ -66,19 +111,38 @@ window.__ModuleLoader__.load({
       { key: "AppFrame", selector: 'div[class*="_frame"]', purpose: "三列 grid 的容器，裁剪从覆盖它的 grid-template 开始" },
       { key: "中间列", selector: 'div[class*="_centerCol"]', purpose: "对话 / 轨迹 / 输入框三种窗格留的就是这一列" },
       { key: "详情列", selector: 'div[class*="_detailsCol"]', purpose: "「工具详情」窗格留这一列" },
-      { key: "侧栏列", selector: 'div[class*="_sidebarCol"]', purpose: "「会话列表」窗格留这一列；也是读折叠状态的落点" },
+      { key: "侧栏列", selector: 'div[class*="_sidebarCol"]', purpose: "内容格要连它一起收掉（一格里只留一列）" },
       { key: "会话页头", selector: 'div[class*="_centerCol"] header[class*="_header"]', purpose: "内容格要收掉它（格子自己的标题栏已经写了类型）。注意是 header 标签不是 div" },
       { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容" },
       { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管" },
-      { key: "侧栏底部按钮排", selector: 'div[class*="_footerActions"]', purpose: "工作台按钮塞在这儿，且要把它从 row 覆盖成 column" },
-      { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏宽度跟随的唯一判据（不能量宽度、也不能数文字）", stateful: true },
+      { key: "侧栏底部按钮排", selector: 'div[class*="_footerActions"]', purpose: "模式切换钮塞在这儿，且要把它从 row 覆盖成 column" },
+      { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏收起成轨时模式切换钮要跟着收成纯图标，判据只能是这个类", stateful: true },
       { key: "编辑器座", selector: "[data-composer-seat]", purpose: "内容格收掉它；输入框格把它拉伸成满格" },
       { key: "编辑器卡片", selector: "[data-composer-card]", purpose: "圆角 / 描边 / 投影都挂在它身上，贴边形态要压平这几样" },
       { key: "对话滚动容器", selector: "[data-conversation-scroll]", purpose: "输入框格靠它区分「视图区」与「编辑器座」两个孩子" },
       { key: "文本滚动区", selector: "[data-input-scroll]", purpose: "出厂 336px 天花板挂在它身上，顶满要解除" },
       { key: "文本高亮层", selector: "[data-input-backdrop]", purpose: "认出三层叠那一层容器，给它 flex 让内容长得起来" },
       { key: "视图区插槽", selector: "[data-slot]", purpose: "输入框格收掉的就是它。display: contents，自身 rect 恒为 0" },
-      { key: "模态对话框根", selector: '[role="dialog"][aria-modal="true"]', purpose: "会话列表格靠它认出「弹了模态」（设置面板），报给外壳把这一格临时铺满窗口", stateful: true },
+    ];
+
+    /**
+     * 宿主 shell 共享进模块表的那批平台模块（`packages/client/web/src/platform.ts` 的
+     * `PLATFORM_MODULES`）。**这是 v2 全部设计的地基**：外壳搬进 runtime 图的就是它们
+     * ——拿得到 primitives 才不用自己再画一套按钮与弹窗、再对一遍明暗主题。
+     *
+     * 所以契约自检要逐个 `hostRequire` 一遍、把拿到 / 拿不到摆出来。这条不是为了发现
+     * 故障（要不到时各处有兜底），是为了**当场推翻或坐实一个传闻**：slot-probe 当年查
+     * 启动图的动态包表，判定 primitives「模块表 require 不到」，那份结论把 v1 推去了
+     * 门外静态页那条路。查错了表这种事，只有在真实 runtime 里逐个问一遍才说得清。
+     */
+    const PLATFORM_MODULES = [
+      "react",
+      "react/jsx-runtime",
+      "react-dom",
+      "react-dom/client",
+      "@deepseek-ai/cordis",
+      "@deepseek-ai/dsh-client-ui-slots",
+      "@deepseek-ai/dsh-client-ui-primitives",
     ];
 
     /**
@@ -141,16 +205,24 @@ window.__ModuleLoader__.load({
     const SESSION_SELECTION_KEY = "dsh.sessions.current";
 
     /**
-     * 窗格类型的取值表：外壳页面用 `/?pane=<kind>` 告诉这个实例「你这一格只管显示什么」。
+     * 窗格类型的取值表：stage 用 `/?pane=<kind>` 告诉那一格的实例「你只管显示什么」。
      *
      * 表里没有的取值（含 `full`）一律不裁——那一格就是完整界面。
+     *
+     * **`workbench` 刻意不在这张表里**：它不是一种窗格，是工作台本体（接管
+     * `conversation` 座、画整个 stage），走 `apply` 里单独那条分支。混进这张表的话
+     * `paneModeCss` 会去裁列、`installPaneMode` 会去挂跟随会话——都是反的。
+     *
+     * **`sidebar` 那一项在 v2 删了**：v1 的外壳是门外的静态页，左栏只能塞一个装着原生
+     * 侧栏的 iframe，于是要一整套传声筒（折叠状态、模态铺满、当前会话上报）。v2 的
+     * stage 就长在 AppFrame 的中间列里，左边**就是**原生侧栏本体——折叠、设置弹窗、
+     * 会话列表全是宿主自己在画，那三条传声筒连同这个模式一起退役了。
      */
     const PANE_MODES = {
       chat: { column: "center", viewIndex: 0, hideHeader: true, hideComposer: true },
       trajectory: { column: "center", viewIndex: 1, hideHeader: true, hideComposer: true },
       composer: { column: "center", hideHeader: true, composerOnly: true },
       details: { column: "details", openDetails: true },
-      sidebar: { column: "sidebar", sidebarShell: true },
       // 自检不裁任何东西：它要在**完整的**界面上跑，缺一列都会让那几条误报
       contract: { selfCheck: true },
     };
@@ -217,8 +289,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @param {{ column: string, hideHeader?: boolean, composerOnly?: boolean,
-     *           sidebarShell?: boolean }} mode 这一格的取值
+     * @param {{ column: string, hideHeader?: boolean, composerOnly?: boolean }} mode 这一格的取值
      * @returns {string} 把其余两列收掉、只留一列铺满的样式
      */
     function paneModeCss(mode) {
@@ -251,19 +322,6 @@ ${keep} {
 ${S["列宽拖拽把手"]} {
   pointer-events: none !important;
   cursor: default !important;
-}
-${
-  mode.sidebarShell === true
-    ? `/* 弹了模态（设置面板）时外壳会把这一格铺满整个窗口，好让那张 800px 的卡片有地方画。
-     但侧栏这一列是 grid-area: only + width: auto，跟着铺满就会变成一条一千多像素宽的
-     侧栏摊在遮罩后面。按它自己那两档钉住：展开 280、收起成轨 56（跟 AppFrame 的
-     SIDEBAR_DEFAULT / SIDEBAR_COLLAPSED 同源）。
-
-     条件写在 body 上用 :has() 认「此刻有没有模态」——没有模态时这两条完全不生效，
-     平时那一格照旧铺满自己的 iframe。 */
-body:has(${S["模态对话框根"]}) ${S["侧栏列"]} { max-width: 280px !important; }
-body:has(${S["模态对话框根"]}) ${S["侧栏列"]}:has(${S["侧栏折叠标记"]}) { max-width: 56px !important; }`
-    : ""
 }
 ${
   mode.hideHeader === true
@@ -444,10 +502,19 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
      * 一个 iframe、src 指同一份页面——与 panes 窗格（同样是 iframe 挂该页面）完全同源，
      * UI 零重复。服务代码一行不动。
      *
-     * 只注册「第三方业务窗格」（`group === "third"`）：files / git / 星轨 / 图 / workbench …
-     * 这些是独立页面服务，天然适合当原生视图。`group === "native"` 的是 DSH 界面自己的
-     * 裁切（composer / details / sidebar / full / contract），不注册成业务 view——它们要么
-     * 已是原生界面的一部分，要么只能在 panes 里当裁切窗格。
+     * 只注册「第三方业务窗格」（`group === "third"`）：files / git / 星轨 / 图 …
+     * 这些是独立服务，天然适合当原生视图。`group === "native"` 的是 DSH 界面自己的
+     * 裁切（composer / details / full / contract），不注册成业务 view——它们要么已是原生
+     * 界面的一部分，要么只能在工作台里当裁切窗格。
+     *
+     * **优先组件形态。** 同一个 id 两边都登记时（第三方多半会两边都报，好让老外壳与独立
+     * 打开也能用），这里渲染 `paneViews` 那个 React 组件、不套 iframe——同一棵树、同一批
+     * primitives，省掉一份 runtime 的开销与一层边界。只有 `src` 的才 iframe。
+     *
+     * **晚到的也要出现。** 第三方的 client 半各自是一个 fiber，谁先谁后不定；`viewHub`
+     * 一有动静就整批重建注册（先撤旧的再注册新的），不必刷新页面。重建时目标座位可能
+     * 正好不在场（`conversation.view` 由 ConversationRoot 声明，锁死相位下不渲染），
+     * 所以每一次 register 都各自 try——一个不成不该带倒其余几个。
      *
      * 视图 id 加 `god-pane:` 前缀（如 `god-pane:files`），跟 panes 窗格 id（`files`）区分、
      * 也不撞 DSH 自己的 `chat` / `trajectory`。页签顺序排「对话(0)/轨迹(1)」之后。
@@ -455,124 +522,83 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
      * @param {any} ctx 客户端根上下文
      */
     function registerNativeViews(ctx) {
-      fetch("/panes/kinds", { cache: "no-store" })
-        .then((res) => res.json())
-        .then((list) => {
-          if (!Array.isArray(list)) return;
+      ctx.effect(() => {
+        /** 静态页形态那半，`/panes/kinds` 拉回来之前是空的 */
+        let srcKinds = [];
+        /** 此刻挂着的那批注册的注销函数 */
+        let offs = [];
+
+        const rebuild = () => {
+          for (const off of offs) off();
+          offs = [];
           let order = 40; // 对话=0、轨迹=1，业务从 40 起排后面
-          for (const kind of list) {
-            if (kind === null || typeof kind !== "object") continue;
-            if (kind.group === "native") continue; // DSH 裁切界面，不做业务视图
-            if (typeof kind.id !== "string" || kind.id === "") continue;
-            if (typeof kind.src !== "string" || kind.src === "") continue;
-            const label = typeof kind.label === "string" && kind.label !== "" ? kind.label : kind.id;
-            const src = kind.src;
-            // 每个服务的渲染组件闭包自己的 src——renderSlot 实例化的是这个组件，
-            // src 从闭包拿，不依赖 seat 传参
-            ctx.slots.register(
-              {
-                name: "conversation.view",
-                id: `god-pane:${kind.id}`,
-                order: order++,
-                label: () => label,
-              },
-              () =>
-                h("iframe", {
-                  src,
-                  title: label,
-                  style: { width: "100%", height: "100%", border: "0" },
-                }),
-            );
+          for (const entry of mergeKinds(srcKinds, viewHub.list())) {
+            if (entry.group === "native") continue; // DSH 裁切界面，不做业务视图
+            const label = entry.label;
+            // 每一项的渲染组件闭包自己那份 entry——renderSlot 实例化的是这个组件，
+            // 内容从闭包拿，不依赖 seat 传参
+            const render =
+              entry.component === null
+                ? () =>
+                    h("iframe", {
+                      src: entry.src,
+                      title: label,
+                      style: { width: "100%", height: "100%", border: "0" },
+                    })
+                : (props) =>
+                    h(entry.component, {
+                      sessionId: props?.sessionId ?? null,
+                      cwd: null, // 普通界面这一侧不转播 cwd：组件自己有 useSessions 可用
+                      title: label,
+                      active: true, // 视图环只渲染选中的那一个，渲染到了就是激活
+                    });
+            try {
+              offs.push(
+                ctx.slots.register(
+                  { name: "conversation.view", id: `god-pane:${entry.id}`, order: order++, label: () => label },
+                  render,
+                ),
+              );
+            } catch {
+              /* 座位此刻不在场（锁死相位），或者这个 id 已经被注册过——跳过这一项 */
+            }
           }
-        })
-        .catch(() => {
-          /* 清单拉不到：原生业务页签不出现，不影响其他能力 */
-        });
+        };
+
+        const offHub = viewHub.subscribe(rebuild);
+        fetch("/panes/kinds", { cache: "no-store" })
+          .then((res) => res.json())
+          .then((list) => {
+            if (!Array.isArray(list)) return;
+            srcKinds = list;
+            rebuild();
+          })
+          .catch(() => {
+            /* 清单拉不到：静态页形态的页签不出现，组件形态那半照常 */
+          });
+        rebuild();
+
+        return () => {
+          offHub();
+          for (const off of offs) off();
+          offs = [];
+        };
+      }, "god-pane-native-views: 第三方业务页签");
     }
 
     /**
-     * 把侧栏的折叠状态报给外壳。
-     *
-     * **折叠与展开一概归 DSH 自己管**，这里只当个传声筒：外壳照着换那一列的宽度
-     * （两档定值，不给拖），主区被推挤是 flex 天然的结果——原生那个手感就是这么来的。
-     * 早先的版本把侧栏当成工作台的一列自己管宽度、自己 toggle，手感完全不对。
-     */
-    /**
-     * 把折叠状态告诉外壳。
-     *
-     * **先试同步调用，postMessage 只是兜底。** 这里是在 MutationObserver 回调里——
-     * 微任务，浏览器还没绘制这一帧。走 postMessage 的话那是个宏任务，不保证同帧处理，
-     * 中间会漏出一帧：DSH 已经把内容缩成 54px 的轨，外壳那一列却还是 280 宽，右边露出
-     * 两百多像素的 AppFrame 背景色——那一下就是「收起时闪一下」。
-     *
-     * 同源，所以能直接调外壳的函数，宽度与内容在同一个任务里改完。跨源、或者外壳还没
-     * 把函数挂上（iframe 比外壳脚本先跑完）时，退回 postMessage——它照样送达，只是会
-     * 闪那一帧。兜底重报也走这条，两条路最终都进同一个函数。
-     *
-     * @param {boolean} collapsed 侧栏此刻是不是折叠的
-     */
-    function tellShell(collapsed) {
-      try {
-        const direct = window.parent.panesSetSideCollapsed;
-        if (typeof direct === "function") {
-          direct(collapsed);
-          return;
-        }
-      } catch {
-        // 跨源时连读属性都会抛，那就老老实实发消息
-      }
-      window.parent.postMessage({ type: "panes:sidebar-state", collapsed }, shellOrigin);
-    }
-
-    function watchSidebarCollapse() {
-      let last = null;
-      /**
-       * @param {boolean} force true 时无条件发，不管跟上次报的一不一样
-       */
-      const push = (force) => {
-        const column = document.querySelector(S["侧栏列"]);
-        if (column === null) return;
-        // 判据是 SidebarRoot 根上那个 `_collapsed` 类。不能量宽度——列宽被窗格模式的
-        // CSS 覆盖过，量出来永远是满的；也不能数文字——折叠轨的标签是「visually
-        // hidden」，DOM 里照样在（实测折叠态仍有 7 个字符）。
-        const collapsed = column.querySelector(S["侧栏折叠标记"]) !== null;
-        if (collapsed === last && force !== true) return;
-        last = collapsed;
-        tellShell(collapsed);
-      };
-      // 变更路径要去重：class 属性的任何变动都会触发这个回调，不挡一下会刷屏
-      const observer = new MutationObserver(() => push(false));
-      observer.observe(document.body, {
-        subtree: true,
-        attributes: true,
-        attributeFilter: ["class"],
-        childList: true,
-      });
-      push(false);
-      // 兜底路径**无条件发**：只发「变化」的话，外壳漏收一次就永远对不齐了——这边认定
-      // 状态没变、不再吭声，那边的宽度就一直停在错的档上。每 800 ms 报一次当前真值，
-      // 外壳自己判断要不要动（它收到相同值会直接返回，不触发重排），代价只是一个小对象。
-      window.setInterval(() => push(true), 800);
-    }
-
-    /**
-     * 普通模式 → panes 模式切换的落点：原地把当前页换成 `/panes`。
+     * 普通界面 ↔ 工作台的模式切换：原地把当前页换成另一个。
      *
      * 这是「模式切换」而不是「打开工作台」——人不离开当前窗口、当前页就是那份现场，
      * 切过去之后从工作台侧再切回来。会话在服务端、不随页面走，原地切换没有丢现场的问题。
      *
-     * **上下文感知**：裸页面（没有 `?pane=`）点在主页面与工作台之间切换——去 `/panes`；
-     * 在工作台里（`?pane=sidebar` 那种 iframe）点是退出工作台——顶层回 `/`。按钮就一枚，
-     * 不另外加「普通模式」。
+     * v2 之后两侧都是**顶层页面**（工作台是同一页的 `?pane=workbench`，不再是一层外壳
+     * 套 iframe），所以不必再区分 `window.top` 与 `window.location`——按钮只在这两种页面
+     * 上出现，裁出来的那几种内容格根本不渲染侧栏。
      */
     function toggleMode() {
-      const inPane = new URLSearchParams(window.location.search).has("pane");
-      if (inPane) {
-        // 工作台里的侧栏格：把顶层 /panes 那个外壳页切回普通视图
-        window.top.location.href = "/";
-      } else {
-        window.location.href = "/panes";
-      }
+      const inWorkbench = new URLSearchParams(window.location.search).get("pane") === "workbench";
+      window.location.href = inWorkbench ? "/" : WORKBENCH_URL;
     }
 
     /**
@@ -597,102 +623,23 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
     }
 
     /**
-     * ＋ 按钮：圆形纯图标钮（像官方「收起侧边栏」），点一下让**外壳**把窗格登记处的
-     * 大弹窗画出来。
+     * 往侧栏底部塞入口。**只剩模式切换这一枚**。
      *
-     * **只在工作台侧栏格里出现。** 普通界面（无 `?pane=`）不再挂它：那里的入口是
-     * 「对话 / 轨迹」旁边那排原生视图页签（`registerNativeViews` 注册的），点页签就切，
-     * 比先开一个弹窗再选一次短一步；而 DSH 界面裁切出来的那几种窗格（输入框 / 工具详情 /
-     * 会话列表 / 完整界面 / 契约自检）本来就只在工作台里才有意义。
+     * v1 的工作台侧栏格里还挂过一枚「＋ 打开其他服务」——那时的侧栏是一个 280px 宽的
+     * iframe，弹窗在里面会被边界裁住，所以按钮只发信号、弹窗归门外的外壳画。v2 的
+     * stage 就在中间列里，「＋」直接摆在 stage 自己身上（标签栏右端），既离要放窗格的
+     * 地方最近，也不必再绕一趟 postMessage。
      *
-     * 所以这个组件退化成一枚**没有本地状态**的按钮：点击 = 发一条 `panes:kinds-modal`。
-     * 弹窗内容（现拉 `/panes/kinds`、按 group 分组、点某项进放置模式）全在外壳那边，
-     * 这一侧一个字都不画——窄 iframe 里画的弹窗会被边界裁住，那是修过一次的坑。
+     * 普通界面同样不给「＋」：那里的入口是「对话 / 轨迹」旁边那排第三方业务页签
+     * （`registerNativeViews` 注册的），点页签就切，比先开弹窗再选一次少一步。
      *
-     * @param {{ wide?: boolean }} props
-     */
-    function PanesAddButton({ wide }) {
-      const openShellModal = () => {
-        // 居中模态无坐标，只发一个「开」的信号。旧版客户端发 panes:kinds-menu，外壳两者都认
-        window.parent.postMessage({ type: "panes:kinds-modal" }, window.origin);
-      };
-      return h(
-        "button",
-        {
-          type: "button",
-          className: wide === true ? "panes-add panes-add-wide" : "panes-add",
-          onClick: openShellModal,
-          title: "打开其他服务",
-          "aria-haspopup": "dialog",
-        },
-        wide === true
-          ? [ICON_PLUS, h("span", { className: "panes-add-label" }, "打开其他服务")]
-          : ICON_PLUS,
-      );
-    }
-    /**
-     * 侧栏格里弹出模态对话框（现在只有 DSH 设置面板）时，喊外壳把这一格**临时铺满窗口**。
-     *
-     * 宿主事实：设置面板是 `.overlay { position: fixed; inset: 0; z-index: 1000 }` 一层
-     * 遮罩加一张 `.panel { width: 800px; max-width: calc(100vw - 48px) }` 的居中卡片，
-     * 渲染在**侧栏格自己那个 document 里**。而侧栏格的 iframe 只有 280px 宽——`fixed`
-     * 铺满的是这个 iframe 的视口，800px 的卡片被 `100vw - 48px` 压成 232px，整张面板
-     * 挤成一条。早先的做法是干脆拦掉设置按钮、提示用户回主页面用，那是绕开不是解决。
-     *
-     * 真正的修法在**外壳**那一侧：iframe 铺满整个窗口，那张卡片就在真实视口里画了。
-     * 这里只当传声筒——盯 DOM 里有没有模态对话框，状态一翻转就报一句。
-     *
-     * 判据用无障碍语义 `[role="dialog"][aria-modal="true"]`，不认 CSS module 类名：
-     * 这两个属性是宿主源码里手写的、`aria-modal` 更是「这是个模态」的定义本身，比
-     * `_overlay` 那种带构建哈希的类名稳得多。代价是它认的是**任何**模态对话框，将来
-     * DSH 在侧栏里弹别的模态也会一并铺满——那正是想要的效果。
-     *
-     * 只在**翻转**时发：DOM 变动通知很密，每次都发的话外壳要反复加删同一个类。
+     * 两种页面挂的是同一枚钮，方向由 `toggleMode` 按 `?pane=` 现判。
      *
      * @param {any} ctx 客户端根上下文
      */
-    function watchModalDialog(ctx) {
-      let open = false;
-      const push = () => {
-        const found = document.querySelector(S["模态对话框根"]) !== null;
-        if (found === open) return;
-        open = found;
-        window.parent.postMessage({ type: "panes:modal", open: found }, window.origin);
-      };
-      ctx.effect(() => {
-        const observer = new MutationObserver(push);
-        // 模态是整棵子树被插进来 / 摘掉，childList 就够；不必收 attributes
-        observer.observe(document.body, { subtree: true, childList: true });
-        push();
-        return () => observer.disconnect();
-      }, "god-pane-native-views: 盯模态对话框");
-    }
-
-    /**
-     * 往侧栏底部塞入口。**两种宿主塞的不是同一套**：
-     *
-     * | | 模式切换 | ＋ 打开其他服务 |
-     * |---|---|---|
-     * | 普通界面（无 `?pane=`） | 有 | **没有** |
-     * | 工作台侧栏格（`sidebarShell`） | 有 | 有 |
-     *
-     * 普通界面不给「＋」，是因为那里已经有更短的路：第三方业务窗格（星轨 / 图 / files…）
-     * 由 `registerNativeViews` 挂成了「对话 / 轨迹」旁边的原生视图页签，点页签就切，
-     * 比先开弹窗再选一次少一步；而 DSH 界面裁切出来的那几种（输入框 / 工具详情 /
-     * 会话列表 / 完整界面 / 契约自检）本来就只在工作台里才有意义，在普通界面列出来
-     * 点了也只能跳去 `/panes`。
-     *
-     * 模式切换钮两边都有，它在 `toggleMode` 里做上下文感知：裸页面去 `/panes`、
-     * 工作台侧栏顶层回 `/`。
-     *
-     * @param {any} ctx 客户端根上下文
-     * @param {{ withAdd?: boolean }} [options] `withAdd` 为 true 才挂「＋」
-     */
-    function registerFooterBar(ctx, options) {
-      const withAdd = options !== undefined && options.withAdd === true;
-      // footer 那条座的语义是「Settings 旁边」，容器天生 flex-direction: row，两枚按钮
-      // 会横着排开；侧栏折叠成 56px 轨时更是挤不下。翻成竖排、居中对齐（跟工作台内部
-      // 那三枚工具同一约定），窄轨下两张 28×28 图标就居中成一列。
+    function registerFooterBar(ctx) {
+      // footer 那条座的语义是「Settings 旁边」，容器天生 flex-direction: row。翻成竖排
+      // 跟设置对齐；侧栏折叠成 56px 轨时居中成一列，跟顶部那排 36×36 控制钮一致。
       const style = document.createElement("style");
       style.textContent = `
 ${S["侧栏底部按钮排"]} {
@@ -700,8 +647,7 @@ ${S["侧栏底部按钮排"]} {
   align-items: stretch !important;
   gap: 2px;
 }
-/* 侧栏收起成 56px 轨（SidebarRoot 挂上 _collapsed）时：居中、12px 垂直节奏，跟顶部
-   那排 36×36 控制钮一致 */
+/* 侧栏收起成 56px 轨（SidebarRoot 挂上 _collapsed）时：居中、12px 垂直节奏 */
 ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   align-items: center !important;
   gap: 12px !important;
@@ -709,23 +655,12 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 `;
       document.head.appendChild(style);
 
-      ctx.slots.inject("sidebar.footer.action", () => {
-        const disposers = [
-          ctx.slots.register(
-            { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
-            PanesModeToggle,
-          ),
-        ];
-        if (withAdd) {
-          disposers.push(
-            ctx.slots.register(
-              { name: "sidebar.footer.action", id: "panes-add", order: 6, label: () => "打开其他服务" },
-              PanesAddButton,
-            ),
-          );
-        }
-        return disposers;
-      });
+      ctx.slots.inject("sidebar.footer.action", () => [
+        ctx.slots.register(
+          { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
+          PanesModeToggle,
+        ),
+      ]);
     }
 
     /**
@@ -755,69 +690,38 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
-     * 把「当前会话」报给外壳——**只有会话列表格（sidebar）发这条**。
+     * 从会话列表快照里挑出「当前工作区」：`{ sessionId, cwd, title }`。
      *
-     * 工作台里多个完整前端格各连各的会话，没有天然的「当前会话」；用户点会话发生在
-     * 会话列表那一格，它内部的 selection 就是权威信号源。外壳收到后登记服务端白名单、
-     * 转播给文件类自制窗格（files / git / 星轨 / 图），它们把读根切到该会话的文件夹。
+     * v1 里这段住在会话列表格、结果 `postMessage` 给门外的外壳；v2 的 stage 自己就在
+     * runtime 里，直接从 `useSessions` 读同一份快照，中间那条消息链整条退役。
      *
-     * **这条只喂第三方窗格。** 原生格（对话 / 轨迹 / 输入框…）不看它——它们在同一份
-     * localStorage 上靠 `storage` 事件跟随，见 `followSessionSelection`。这条载的是 cwd
-     * 而不是会话 id，正是因为收方不在 DSH runtime 里、只认「哪个文件夹」。
+     * 当前会话是 subagent 时 sessionId 换成它的**父会话**、cwd 取父会话的：子代理会话
+     * 继承父会话的工作目录（同文件夹），而「用户心智中的当前会话」是父会话，文件服务
+     * 该跟着父会话的文件夹走。title 仍用子会话的显示名（人看到的是那一个）。
      *
-     * **要去重。** 挂的是 `sessions.list.subscribe`，而那个列表任何一点动静都会通知
-     * （标题变了、某个会话在跑、子代理目录刷新…），不挡一下是十几秒发出二十几条同样的
-     * 消息，外壳每条都要 POST 一次白名单再广播一轮。判据就是真正有意义的那两个字段：
-     * sessionId + cwd 跟上次一样就不发。
+     * cwd 取不到就回 null——没有文件夹的信号没有意义，宁可让第三方窗格停在默认根。
      *
-     * 上报 `{ sessionId, cwd, title }`。cwd 在会话列表投影里恒有值，取不到就干脆不上报
-     * ——没有文件夹的信号没有意义。
-     *
-     * 当前会话是 subagent 时照报，但 sessionId 换成它的**父会话**、cwd 取父会话的：
-     * 子代理会话继承父会话的工作目录（同文件夹），而「用户心智中的当前会话」是父会话，
-     * 文件服务该跟着父会话的文件夹走。title 仍用子会话的显示名（标题栏显示的是看到的
-     * 那个会话）。
-     *
-     * @param {any} ctx 客户端根上下文
+     * @param {any} snapshot `ctx.sessions.list.getSnapshot()` 那份
+     * @returns {{ sessionId: string, cwd: string, title: string } | null} 当前工作区
      */
-    function reportCurrentSession(ctx) {
-      // 上次报出去的那对值。两个字段分开比、不拼成一个串——拼串要挑一个「两边都不
-      // 可能出现」的分隔符，而 cwd 是用户的路径，挑什么都是赌
-      let last = { sessionId: null, cwd: null };
-      const push = () => {
-        const snapshot = ctx.sessions.list.getSnapshot();
-        const current = snapshot.current;
-        if (current === null || current === undefined) return;
-        const entry = snapshot.byId[current];
-        if (entry === undefined) return;
-        let sessionId = current;
-        let cwd = entry.cwd;
-        if (entry.origin === "subagent" && entry.parentId !== undefined) {
-          const parent = snapshot.byId[entry.parentId];
-          if (parent !== undefined && parent.cwd !== undefined) {
-            sessionId = entry.parentId;
-            cwd = parent.cwd;
-          }
+    function pickWorkspace(snapshot) {
+      if (snapshot === null || typeof snapshot !== "object") return null;
+      const current = snapshot.current;
+      if (current === null || current === undefined) return null;
+      const byId = snapshot.byId ?? {};
+      const entry = byId[current];
+      if (entry === undefined || entry === null) return null;
+      let sessionId = current;
+      let cwd = entry.cwd;
+      if (entry.origin === "subagent" && entry.parentId !== undefined) {
+        const parent = byId[entry.parentId];
+        if (parent !== undefined && parent !== null && typeof parent.cwd === "string") {
+          sessionId = entry.parentId;
+          cwd = parent.cwd;
         }
-        if (typeof cwd !== "string" || cwd === "") return;
-        // 只有这两个字段对收方有意义（白名单登记 + 读根切换），一样就别再发一遍
-        if (sessionId === last.sessionId && cwd === last.cwd) return;
-        last = { sessionId, cwd };
-        window.parent.postMessage(
-          {
-            type: "panes:current-session",
-            sessionId,
-            cwd,
-            title: entry.displayTitle ?? entry.title ?? null,
-          },
-          shellOrigin,
-        );
-      };
-      ctx.effect(
-        () => ctx.sessions.list.subscribe(push),
-        "god-pane-native-views: 报告当前会话",
-      );
-      push();
+      }
+      if (typeof cwd !== "string" || cwd === "") return null;
+      return { sessionId, cwd, title: entry.displayTitle ?? entry.title ?? "" };
     }
 
     /**
@@ -964,9 +868,21 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * 在真实的 DSH DOM 上把三份契约各跑一遍。
      *
      * @param {any} ctx 客户端根上下文
-     * @returns {{dom: object[], vars: object[], api: object[], tabs: string[]}} 检查结果
+     * @returns {{dom: object[], vars: object[], api: object[], modules: object[], tabs: string[]}} 检查结果
      */
     function runContractCheck(ctx) {
+      // 模块表探针：逐个问宿主要一遍那七个平台种子词。**每个各自 try**——模块表对认不出
+      // 的名字是抛错，一个不在场不该把后面几个一起带没。这一节回答的是「外壳进 runtime
+      // 这条路此刻还成不成立」：primitives 那一条要是红的，工作台的弹窗与按钮就退回
+      // 自己画的朴素版本，而那正是 v1 当年被误判逼走的岔路。
+      const modules = PLATFORM_MODULES.map((name) => {
+        try {
+          const value = hostRequire(name);
+          return { key: name, ok: value !== undefined && value !== null, detail: describeModule(value) };
+        } catch (error) {
+          return { key: name, ok: false, detail: error instanceof Error ? error.message : String(error) };
+        }
+      });
       const dom = DOM_CONTRACT.map((item) => {
         const count = document.querySelectorAll(item.selector).length;
         return { key: item.key, selector: item.selector, purpose: item.purpose, count,
@@ -996,7 +912,21 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         (el.textContent ?? "").trim(),
       );
 
-      return { dom, vars, api, tabs };
+      return { dom, vars, api, modules, tabs };
+    }
+
+    /**
+     * 一个模块拿到手之后长什么样——列几个导出名就够认出「是不是那个包」。
+     *
+     * @param {unknown} value 模块表给回来的东西
+     * @returns {string} 一行摘要
+     */
+    function describeModule(value) {
+      if (value === null || value === undefined) return "（空）";
+      if (typeof value !== "object" && typeof value !== "function") return typeof value;
+      const names = Object.keys(value);
+      if (names.length === 0) return "（没有具名导出）";
+      return `${names.length} 项：${names.slice(0, 6).join(" / ")}${names.length > 6 ? " …" : ""}`;
     }
 
     /**
@@ -1126,6 +1056,19 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
               why: "",
             })),
           ),
+          ...section(
+            "模块表（平台种子词）",
+            result.modules.map((row) => ({
+              state: row.ok ? "拿到" : "拿不到",
+              tone: row.ok ? "ok" : "bad",
+              key: row.key,
+              detail: row.detail,
+              why:
+                row.key === "@deepseek-ai/dsh-client-ui-primitives"
+                  ? "工作台的弹窗 / 按钮 / toast 用的就是它——拿不到就退回自己画的朴素版本"
+                  : "",
+            })),
+          ),
         );
       };
 
@@ -1134,12 +1077,1200 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       window.setTimeout(draw, 1500);
     }
 
+    // ══ 工作台（?pane=workbench）═══════════════════════════════════════════════
+
+    /**
+     * 组件形态窗格清单的镜子，**整份 bundle 一份**。
+     *
+     * 做成模块级而不是当参数传：`ctx.slots.register` 收的是一个组件，框架自己决定什么时候
+     * 实例化它、传什么 props，没有让我们塞额外参数的口子；而 stage 与「对话 / 轨迹」旁那排
+     * 页签读的本来就该是同一份清单。
+     */
+    const viewHub = createViewHub();
+
+    /** 工作台那个窗格模式的取值。**不在 `PANE_MODES` 里**，理由见那张表的注释 */
+    const WORKBENCH_KIND = "workbench";
+    /** 工作台的地址。`/panes` 302 过来的落点，模式切换钮去的也是这儿 */
+    const WORKBENCH_URL = `/?pane=${WORKBENCH_KIND}`;
+
+    /**
+     * 布局存档的钥匙。
+     *
+     * **换成 v2 是刻意的。** 树的形状跟 v1 一样，但 v1 的存档里可能躺着 `sidebar` 那种
+     * v2 已经删掉的窗格；沿用同一把钥匙的话，升级后第一眼看到的是一格「窗格不在了」的
+     * 占位——不如干净地从默认布局起步。旧存档留在 localStorage 里，不删也不读。
+     */
+    const LAYOUT_KEY = "god-dsh-panes:layout:v2";
+    /** 分割线宽度（px）。CSS 与布局计算共读这一个值，别在样式里再写一遍 */
+    const DIVIDER = 6;
+    /** 落点判定：离边多近算「往这边分割」，中间区域算「加为标签」 */
+    const EDGE = 0.25;
+    /** 格子标题栏高度（px） */
+    const HEADER_H = 28;
+    /** 布局算法模块的地址。它住 panes 包，跟本包只有 HTTP 相遇 */
+    const LAYOUT_MODULE_URL = "/panes/layout.js";
+
+    /**
+     * 接管 `conversation` 座那个根元素的样式。**这一段是 slot-probe 用一次渲染器卡死
+     * 换来的**，逐条都不能少（原文见 god-slot-probe 的「占 single 座的三条硬规则」）：
+     *
+     * - `width/height: 100%` + `box-sizing: border-box`：**撑满，但不撑破**
+     * - `min-width/min-height: 0`：flex/grid 子项的默认 `min-*: auto` 会让内容顶出容器
+     * - `contain: layout paint`：**这条是保命的那条**。AppFrame 是一条让步链求解器，按
+     *   占用者的尺寸解列宽；内容尺寸能反过来影响列宽时求解会震荡到**渲染进程卡死**——
+     *   页面完全无响应，只能刷新。中间列的宽度本身就是让步求解的结果，非有它不可
+     *
+     * **绝不 absolute / fixed 铺满。** 那样这一格就脱离了让步链：侧栏一折叠，求解器算出
+     * 的新列宽跟我们钉死的坐标对不上，轻则错位、重则再次把求解器搅进震荡。整列的尺寸
+     * 归 AppFrame 管，我们只负责在给到的那块地方里画，这是接管 `conversation` 而不是
+     * 接管 `shell.overlay` 的全部理由。
+     */
+    const WORKBENCH_ROOT_STYLE = {
+      width: "100%",
+      height: "100%",
+      boxSizing: "border-box",
+      minWidth: 0,
+      minHeight: 0,
+      contain: "layout paint",
+      overflow: "hidden",
+      position: "relative",
+    };
+
+    /**
+     * 组件形态窗格清单的**镜子**。
+     *
+     * 为什么要这么一层：`paneViews` 服务由 panes 的 client 半提供，而它可能压根不在场
+     * （没装、版本旧、attach 顺序在后）。stage 与视图页签那两处都要读这份清单，不能各自
+     * 去处理「服务在不在」；镜子把它抹平成「一份可能为空的清单 + 一个订阅口」，谁读都不炸。
+     *
+     * 服务到场时 `attach` 接上（并把服务自己的变更转发出来），服务走了就退回空清单。
+     *
+     * @returns {{ attach: (service: any) => () => void, list: () => object[],
+     *             subscribe: (fn: () => void) => () => void }} 镜子
+     */
+    function createViewHub() {
+      const listeners = new Set();
+      let service = null;
+      let offService = null;
+      const emit = () => {
+        // 回调里可能顺手退订，先拷一份快照再遍历
+        // oxlint-disable-next-line unicorn/no-useless-spread -- 这份拷贝就是快照本身
+        for (const fn of [...listeners]) fn();
+      };
+      const detach = () => {
+        if (offService !== null) offService();
+        offService = null;
+        service = null;
+        emit();
+      };
+      return {
+        attach(next) {
+          if (offService !== null) offService();
+          service = next ?? null;
+          offService =
+            service !== null && typeof service.subscribe === "function" ? service.subscribe(emit) : null;
+          emit();
+          return detach;
+        },
+        list() {
+          if (service === null) return [];
+          try {
+            const list = service.list();
+            return Array.isArray(list) ? list : [];
+          } catch {
+            // 服务面漂移了（跨包手抄，本来就会漂）——当成空清单，不该把整个 stage 带崩
+            return [];
+          }
+        },
+        subscribe(fn) {
+          listeners.add(fn);
+          return () => {
+            listeners.delete(fn);
+          };
+        },
+      };
+    }
+
+    /**
+     * 把两种形态的窗格清单合成一份，**同 id 时组件形态赢**。
+     *
+     * 第三方多半两边都登记（Node 半报 `src` 让老外壳与独立打开也能用，client 半报
+     * `component` 给 v2）。合并时组件那份盖掉 `src` 那份的渲染方式，但**位置留在原处**
+     * ——Map 对已有键的 set 不改插入序，菜单里的顺序因此不会因为一个插件晚注册就跳动。
+     *
+     * 形状不对的一律跳过而不是抛错：这份清单来自 HTTP 与跨包服务两个方向，一条坏数据
+     * 不该让整个工作台空白。
+     *
+     * @param {unknown} srcKinds `/panes/kinds` 那份（静态页形态）
+     * @param {object[]} views `paneViews.list()` 那份（组件形态）
+     * @returns {{id: string, label: string, icon: string, description: string,
+     *            group: string, src: string | null, component: Function | null}[]} 合并后的清单
+     */
+    function mergeKinds(srcKinds, views) {
+      const merged = new Map();
+      for (const kind of Array.isArray(srcKinds) ? srcKinds : []) {
+        if (kind === null || typeof kind !== "object") continue;
+        if (typeof kind.id !== "string" || kind.id === "") continue;
+        if (typeof kind.src !== "string" || kind.src === "") continue;
+        merged.set(kind.id, {
+          id: kind.id,
+          label: typeof kind.label === "string" && kind.label !== "" ? kind.label : kind.id,
+          icon: typeof kind.icon === "string" ? kind.icon : "",
+          description: typeof kind.description === "string" ? kind.description : "",
+          group: kind.group === "native" ? "native" : "third",
+          src: kind.src,
+          component: null,
+        });
+      }
+      for (const view of Array.isArray(views) ? views : []) {
+        if (view === null || typeof view !== "object") continue;
+        if (typeof view.id !== "string" || view.id === "") continue;
+        if (typeof view.component !== "function") continue;
+        const before = merged.get(view.id) ?? null;
+        merged.set(view.id, {
+          id: view.id,
+          label: typeof view.label === "string" && view.label !== "" ? view.label : (before?.label ?? view.id),
+          icon: typeof view.icon === "string" && view.icon !== "" ? view.icon : (before?.icon ?? ""),
+          description:
+            typeof view.description === "string" ? view.description : (before?.description ?? ""),
+          group: view.group === "native" ? "native" : "third",
+          // src 留着不删：它此刻用不上，但记着「这个窗格也有独立页面」这件事没有坏处
+          src: before?.src ?? null,
+          component: view.component,
+        });
+      }
+      return [...merged.values()];
+    }
+
+    /**
+     * 当前工作区的转播器——**只喂静态页形态的第三方窗格**。
+     *
+     * 组件形态不走这条：它的 `cwd` 是 props，stage 一 setState 就到位。而静态页在 iframe
+     * 里、不在 runtime 里，只能收 `postMessage`；它拿 cwd 去请求自己的服务端路由，那边
+     * 要查白名单，所以**先 POST 登记再广播**——登记是异步的、不等回执，请求侧还有
+     * realpath 与白名单两道兜底。
+     *
+     * 去重按 `sessionId + cwd`：会话列表任何一点动静都会让 stage 重渲染（标题变了、某个
+     * 会话在跑、子代理目录刷新…），不挡一下就是十几秒 POST 二十几次。
+     *
+     * @param {{ admit: (cwd: string) => void, targets: () => any[] }} options
+     *   `admit` 登记白名单，`targets` 给出此刻该收广播的那些 window
+     * @returns {{ set: (workspace: object | null) => boolean,
+     *             refill: (win: any) => boolean, current: () => object | null }} 转播器
+     */
+    function createWorkspaceSync(options) {
+      let last = null;
+      const post = (win, workspace) => {
+        if (win === null || win === undefined) return;
+        win.postMessage({ type: "panes:set-workspace", ...workspace }, shellOrigin);
+      };
+      return {
+        set(workspace) {
+          if (workspace === null || workspace === undefined) return false;
+          if (last !== null && last.cwd === workspace.cwd && last.sessionId === workspace.sessionId) {
+            return false;
+          }
+          last = workspace;
+          options.admit(workspace.cwd);
+          for (const win of options.targets()) post(win, workspace);
+          return true;
+        },
+        /**
+         * 某一格刚 load 完，补发一次。补的是「格子建在信号之后」的时序——那一格错过了
+         * 广播，而静态页的脚本先于 `load` 事件注册好监听，此刻补发一定收得到。
+         */
+        refill(win) {
+          if (last === null) return false;
+          post(win, last);
+          return true;
+        },
+        current() {
+          return last;
+        },
+      };
+    }
+
+    /**
+     * 按一棵布局树算出每个格子与每条分割线的矩形。
+     *
+     * 纯函数、不碰 DOM。跟 `layout.js` 里那些改树的算法分工明确：那边管树的形状，这边
+     * 只把形状翻译成坐标。
+     *
+     * @param {any} node 当前节点
+     * @param {{x: number, y: number, w: number, h: number}} rect 它占的矩形
+     * @param {object[]} panes 收集叶子（out 参数）
+     * @param {object[]} dividers 收集分割线（out 参数）
+     */
+    function computeLayout(node, rect, panes, dividers) {
+      if (node.type === "leaf") {
+        panes.push({ node, rect });
+        return;
+      }
+      const horizontal = node.dir === "row";
+      const span = (horizontal ? rect.w : rect.h) - DIVIDER;
+      const first = Math.max(0, span * node.ratio);
+      const second = Math.max(0, span - first);
+      // own = 这个 split 自己占的矩形，分割线拖拽要用它换算比例
+      if (horizontal) {
+        computeLayout(node.a, { x: rect.x, y: rect.y, w: first, h: rect.h }, panes, dividers);
+        dividers.push({ node, dir: "row", own: rect, rect: { x: rect.x + first, y: rect.y, w: DIVIDER, h: rect.h } });
+        computeLayout(node.b, { x: rect.x + first + DIVIDER, y: rect.y, w: second, h: rect.h }, panes, dividers);
+      } else {
+        computeLayout(node.a, { x: rect.x, y: rect.y, w: rect.w, h: first }, panes, dividers);
+        dividers.push({ node, dir: "col", own: rect, rect: { x: rect.x, y: rect.y + first, w: rect.w, h: DIVIDER } });
+        computeLayout(node.b, { x: rect.x, y: rect.y + first + DIVIDER, w: rect.w, h: second }, panes, dividers);
+      }
+    }
+
+    /**
+     * 算出格子内容层该摆的位置：整格减掉 1px 边框与标题栏。
+     *
+     * @param {{x: number, y: number, w: number, h: number}} box 整格的矩形
+     * @returns {{left: number, top: number, width: number, height: number}} 内容区
+     */
+    function bodyRect(box) {
+      const top = HEADER_H + 1;
+      return {
+        left: box.x + 1,
+        top: box.y + top,
+        width: Math.max(0, box.w - 2),
+        height: Math.max(0, box.h - top - 1),
+      };
+    }
+
+    /**
+     * 给内容层的孩子排一个**只增不动**的顺序。
+     *
+     * 这是整个 stage 最容易被写坏的一条：React 按 key 复用节点，但 key 的**顺序**变了它
+     * 会 `insertBefore` 把 DOM 节点搬位置——而**搬动一个 iframe 的 DOM 位置等于让它整个
+     * 重新加载**（HTML 规范如此，同一个父节点内移动也算）。页面里的滚动位置、没提交的
+     * 输入、展开的树全没了。
+     *
+     * 所以内容层的孩子按「第一次见到的先后」排，跟布局树里的位置无关：新标签追加在末尾，
+     * 关掉的标签就地删除——两种改动都不会让还活着的节点换位置。格子的框、标签栏、分割线
+     * 不受这条约束（里面没有 iframe），它们照着布局树的顺序画。
+     *
+     * @param {string[]} previous 上一轮的顺序
+     * @param {string[]} liveIds 此刻活着的标签 id（布局树里的顺序，只用来定新来者的先后）
+     * @returns {string[]} 新的顺序
+     */
+    function orderTabs(previous, liveIds) {
+      const live = new Set(liveIds);
+      const next = previous.filter((id) => live.has(id));
+      const seen = new Set(next);
+      for (const id of liveIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        next.push(id);
+      }
+      return next;
+    }
+
+    /**
+     * 收集一棵布局树里的全部标签 id，按树序。
+     *
+     * @param {any} node 当前节点
+     * @param {string[]} out 收集用（out 参数）
+     */
+    function collectTabs(node, out) {
+      if (node.type === "leaf") {
+        for (const tab of node.tabs) out.push(tab.id);
+        return;
+      }
+      collectTabs(node.a, out);
+      collectTabs(node.b, out);
+    }
+
+    /**
+     * 拉布局算法模块。
+     *
+     * 它住 panes 包的 `panes/layout.js`、由 `/panes/layout.js` 发出来，本包动态 `import`
+     * 它——**两包之间只有 HTTP 相遇**，跟 `/panes/kinds`、`/panes/workspaces` 是同一条
+     * 边界。为什么不把算法抄进这个文件：那是唯一一段「错了会静默把用户布局搞坏」的代码
+     * （拆分与拖拽的 bug 不报错、不白屏，只是格子多一个或少一个），抄两份就等于两个
+     * SSOT，而它的单元测试（11 条）挂在 panes 那一侧。
+     *
+     * `window.__godPanesLayout` 是给门禁用的注入口：模块表条目跑在 `new Function` 里，
+     * 那儿 `import("/panes/layout.js")` 解析不了一个 HTTP 路径。
+     *
+     * @returns {Promise<any>} 模块的命名空间
+     */
+    function loadLayoutModule() {
+      const injected = window.__godPanesLayout;
+      if (injected !== undefined && injected !== null) return Promise.resolve(injected);
+      return import(LAYOUT_MODULE_URL);
+    }
+
+    /**
+     * iframe 串行加载。
+     *
+     * 几格同时启动会把后端挤住——实测三格并发时会话历史直接报 `signal timed out`。排队
+     * 一个个来，靠 `load` 事件推进、8 秒兜底：一个迟迟不 load 的窗格不该堵死整条队。
+     */
+    let loadChain = Promise.resolve();
+
+    /**
+     * @param {any} frame iframe 元素
+     * @param {string} src 地址
+     * @param {() => void} onLoaded 这一格 load 完（或超时收手）时叫一声
+     */
+    function queueFrameLoad(frame, src, onLoaded) {
+      loadChain = loadChain.then(
+        () =>
+          new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              frame.removeEventListener("load", finish);
+              onLoaded();
+              window.setTimeout(resolve, 200);
+            };
+            frame.addEventListener("load", finish);
+            frame.src = src;
+            window.setTimeout(finish, 8000);
+          }),
+      );
+    }
+
+    /**
+     * 工作台自己那套样式。
+     *
+     * 颜色一律走宿主的 `--dsw-alias-*` token——工作台跟宿主长在同一棵树上，用一份 token
+     * 才能保证明暗主题切换时整页一致；v1 那份自己维护的 `theme.css` 只留给门外的静态页
+     * 窗格。每个值都给了兜底色，万一 token 集合改名不至于整块透明。
+     */
+    function injectWorkbenchStyle() {
+      const style = document.createElement("style");
+      style.textContent = `
+.pw-stage { position: absolute; inset: 0; overflow: hidden; }
+.pw-note {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  padding: 24px; text-align: center; font-size: 13px;
+  color: var(--dsw-alias-label-tertiary, #8a8a8a);
+}
+.pw-pane {
+  position: absolute; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--dsw-alias-bg-base, #141414);
+  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+  border-radius: 8px;
+}
+.pw-head {
+  flex: none; height: ${HEADER_H}px; display: flex; align-items: stretch;
+  background: var(--dsw-alias-bg-layer-1, #1b1b1b);
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+}
+.pw-tabs { flex: 1; min-width: 0; display: flex; align-items: stretch; overflow: hidden; }
+.pw-tab {
+  display: flex; align-items: center; gap: 5px; max-width: 220px;
+  padding: 0 6px 0 9px; cursor: grab; user-select: none;
+  font-size: 12px; color: var(--dsw-alias-label-tertiary, #8a8a8a);
+  border-right: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+}
+.pw-tab:active { cursor: grabbing; }
+.pw-tab.is-active {
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+  background: var(--dsw-alias-bg-base, #141414);
+  box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary, #4a8fe0);
+}
+.pw-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-tab-close {
+  width: 15px; height: 15px; display: grid; place-items: center; flex: none;
+  padding: 0; cursor: pointer; opacity: 0; font-size: 12px; line-height: 1;
+  color: inherit; background: transparent; border: none; border-radius: 3px;
+}
+.pw-tab:hover .pw-tab-close, .pw-tab.is-active .pw-tab-close { opacity: 0.7; }
+.pw-tab-close:hover {
+  opacity: 1; background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
+}
+.pw-session {
+  flex: none; display: flex; align-items: center; padding: 0 8px;
+  font-size: 11.5px; white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #8a8a8a);
+}
+.pw-add {
+  flex: none; width: 26px; display: grid; place-items: center; cursor: pointer;
+  color: var(--dsw-alias-label-secondary, #b0b0b0); background: transparent; border: 0;
+}
+.pw-add:hover {
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
+}
+/* 内容层：全部 iframe 与组件容器的**唯一**父节点。谁都不换父、key 只增不动——
+   搬动一个 iframe 的 DOM 位置等于让它整个重新加载，见 orderTabs 那段注释 */
+.pw-layer { position: absolute; inset: 0; pointer-events: none; }
+.pw-cell { position: absolute; overflow: hidden; pointer-events: auto; }
+.pw-cell > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.pw-cell > .pw-mount { position: absolute; inset: 0; overflow: auto; }
+.pw-missing {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  padding: 16px; text-align: center; font-size: 12px;
+  color: var(--dsw-alias-label-tertiary, #8a8a8a);
+  background: var(--dsw-alias-bg-base, #141414);
+}
+/* 拖拽时盖住内容层，否则指针事件被 iframe 吞掉、拖到一半就断线 */
+.pw-shield { position: absolute; inset: 0; z-index: 5; }
+.pw-divider { position: absolute; z-index: 6; background: transparent; }
+.pw-divider.is-row { cursor: col-resize; }
+.pw-divider.is-col { cursor: row-resize; }
+.pw-divider:hover { background: var(--dsw-alias-brand-primary, #4a8fe0); }
+.pw-hint {
+  position: absolute; z-index: 20; pointer-events: none; border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4a8fe0) 22%, transparent);
+  border: 1px solid var(--dsw-alias-brand-primary, #4a8fe0);
+}
+.pw-ghost {
+  position: fixed; z-index: 40; pointer-events: none;
+  padding: 4px 10px; font-size: 12px; border-radius: 6px;
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+  background: var(--dsw-alias-bg-layer-2, #232323);
+  border: 1px solid var(--dsw-alias-brand-primary, #4a8fe0);
+}
+.pw-pick { display: flex; flex-direction: column; gap: 2px; }
+.pw-pick-group {
+  padding: 10px 4px 4px; font-size: 11px; letter-spacing: 0.2px;
+  color: var(--dsw-alias-label-tertiary, #8a8a8a);
+}
+.pw-pick-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 10px; cursor: pointer; border: 0; border-radius: 8px;
+  font: inherit; text-align: left; color: inherit; background: transparent;
+}
+.pw-pick-item:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08)); }
+.pw-pick-icon { flex: none; width: 18px; font-size: 15px; text-align: center; }
+.pw-pick-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pw-pick-label { font-size: 13px; color: var(--dsw-alias-label-primary, #e6e6e6); line-height: 1.2; }
+.pw-pick-desc { font-size: 11.5px; color: var(--dsw-alias-label-tertiary, #8a8a8a); line-height: 1.3; }
+.pw-pick-badge { flex: none; font-size: 11px; color: var(--dsw-alias-brand-primary, #4a8fe0); }
+.pw-toast {
+  position: absolute; right: 14px; bottom: 14px; z-index: 50;
+  padding: 6px 12px; font-size: 12px; border-radius: 8px;
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+  background: var(--dsw-alias-bg-layer-2, #232323);
+  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+}
+.pw-fallback-modal {
+  position: fixed; inset: 0; z-index: 1000; display: flex;
+  align-items: center; justify-content: center;
+  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.4));
+}
+.pw-fallback-card {
+  width: min(440px, calc(100vw - 40px)); max-height: min(72vh, 540px);
+  display: flex; flex-direction: column; overflow: auto; padding: 14px 16px 16px;
+  border-radius: 12px;
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+  background: var(--dsw-alias-bg-layer-1, #1b1b1b);
+  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+}
+`;
+      document.head.appendChild(style);
+    }
+
+    /**
+     * 一格里的 iframe。
+     *
+     * **`src` 只在挂载那一次落**（`queueFrameLoad` 排队落的），之后这个组件再怎么重渲染
+     * 都不碰它——改 `src` 就是重新加载。所以这里刻意不把 src 交给 React 当 prop：那样
+     * 一次无关的重渲染就可能把整页刷掉。
+     *
+     * @param {{ src: string, title: string, onWindow: (win: any) => void }} props
+     */
+    function PaneFrame({ src, title, onWindow }) {
+      const ref = React.useRef(null);
+      React.useEffect(() => {
+        const frame = ref.current;
+        if (frame === null || frame === undefined) return;
+        const announce = () => onWindow(frame.contentWindow ?? null);
+        frame.addEventListener("load", announce);
+        queueFrameLoad(frame, src, announce);
+        return () => {
+          frame.removeEventListener("load", announce);
+          onWindow(null);
+        };
+        // 只跑一次：src 换了等于换了窗格，那是一个新标签、新 key、新的这个组件
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- 见上，这条 effect 就是「挂载那一次」
+      }, []);
+      return h("iframe", { ref, title });
+    }
+
+    /**
+     * 一格的内容。三类各走各的：组件形态直接渲染、有 src 的套 iframe、都没有的画占位。
+     *
+     * @param {{ entry: object | null, kindId: string, active: boolean,
+     *           workspace: object | null, onWindow: (win: any) => void }} props
+     */
+    function PaneContent({ entry, kindId, active, workspace, onWindow }) {
+      if (entry === null) {
+        // 提供它的插件不在了。**不能悄悄回落成别的窗格**——那会让人保存好的布局无声
+        // 变样、还以为是自己记错了。格子留在原地，插件回来刷新一下就复原
+        return h(
+          "div",
+          { className: "pw-missing" },
+          kindId === ""
+            ? "还没有任何插件注册窗格。装一个提供窗格的插件再刷新。"
+            : `窗格「${kindId}」不在了。提供它的插件可能没装、没起来，或者刚被卸掉。`,
+        );
+      }
+      if (entry.component !== null) {
+        return h(
+          "div",
+          { className: "pw-mount" },
+          h(entry.component, {
+            sessionId: workspace?.sessionId ?? null,
+            cwd: workspace?.cwd ?? null,
+            title: entry.label,
+            active,
+          }),
+        );
+      }
+      return h(PaneFrame, { src: entry.src, title: entry.label, onWindow });
+    }
+
+    /**
+     * 「＋ 打开其他服务」那个弹窗。用宿主的 `Modal`（拿不到就退回一层自己画的遮罩），
+     * 每一项是一颗 `Button`。
+     *
+     * @param {{ open: boolean, kinds: object[], onPick: (id: string) => void,
+     *           onClose: () => void }} props
+     */
+    function KindPicker({ open, kinds, onPick, onClose }) {
+      if (!open) return null;
+      const group = (title, list) =>
+        list.length === 0
+          ? null
+          : [
+              h("div", { className: "pw-pick-group", key: `g:${title}` }, title),
+              ...list.map((kind) =>
+                h(
+                  primitives.Button ?? "button",
+                  {
+                    key: kind.id,
+                    type: "button",
+                    className: "pw-pick-item",
+                    variant: "ghost",
+                    onClick: () => onPick(kind.id),
+                  },
+                  h("span", { className: "pw-pick-icon" }, kind.icon),
+                  h(
+                    "span",
+                    { className: "pw-pick-text" },
+                    h("span", { className: "pw-pick-label" }, kind.label),
+                    kind.description === ""
+                      ? null
+                      : h("span", { className: "pw-pick-desc" }, kind.description),
+                  ),
+                  // 有组件形态的标一下：那种格子零 iframe，值得让人知道
+                  kind.component === null ? null : h("span", { className: "pw-pick-badge" }, "组件"),
+                ),
+              ),
+            ];
+      const body = h(
+        "div",
+        { className: "pw-pick" },
+        kinds.length === 0
+          ? h("div", { className: "pw-pick-desc" }, "还没有插件注册窗格")
+          : [
+              group("原生窗格", kinds.filter((one) => one.group === "native")),
+              group("第三方窗格", kinds.filter((one) => one.group !== "native")),
+            ],
+      );
+      if (primitives.Modal !== undefined) {
+        return h(
+          primitives.Modal,
+          {
+            open: true,
+            onClose,
+            title: "打开其他服务",
+            closeLabel: "关闭",
+            description: "选一个，然后在工作台上点一下决定它放哪儿",
+          },
+          body,
+        );
+      }
+      // 兜底：宿主没把 primitives 共享进模块表时也得能用（契约自检格能看出是哪种情形）
+      return h(
+        "div",
+        {
+          className: "pw-fallback-modal",
+          role: "presentation",
+          onClick: (event) => {
+            if (event.target === event.currentTarget) onClose();
+          },
+        },
+        h("div", { className: "pw-fallback-card", role: "dialog", "aria-modal": "true", "aria-label": "打开其他服务" }, body),
+      );
+    }
+
+    /**
+     * 工作台本体：接管 `conversation` 座之后画在中间列里的那一整块。
+     *
+     * 标准 props 由框架按 `session-maybe` 这个 scope 注入，这里只用 `useSessions`
+     * ——当前会话与它的 cwd 从那份快照里取（`pickWorkspace`）。
+     *
+     * @param {any} props 框架标准 props
+     */
+    function Workbench(props) {
+      const useSessions = props?.useSessions;
+      // 选择器一律返回**字符串**而不是对象：这类 hook 底下是 useSyncExternalStore，
+      // 每次返回一个新对象会被判成「变了」，一路重渲染到死循环
+      const cwd = typeof useSessions === "function" ? useSessions(selectCwd) : "";
+      const sessionId = typeof useSessions === "function" ? useSessions(selectSessionId) : "";
+      const sessionTitle = typeof useSessions === "function" ? useSessions(selectTitle) : "";
+      const workspace = React.useMemo(
+        () => (cwd === "" ? null : { sessionId, cwd, title: sessionTitle }),
+        [sessionId, cwd, sessionTitle],
+      );
+
+      const stageRef = React.useRef(null);
+      const [size, setSize] = React.useState({ w: 0, h: 0 });
+      const [layoutApi, setLayoutApi] = React.useState(null);
+      const [layoutFailed, setLayoutFailed] = React.useState(false);
+      const [instanceKey, setInstanceKey] = React.useState(null);
+      const [srcKinds, setSrcKinds] = React.useState(null);
+      const [viewTick, setViewTick] = React.useState(0);
+      const [, bump] = React.useState(0);
+      const [titles, setTitles] = React.useState({});
+      const [picking, setPicking] = React.useState(false);
+      const [placing, setPlacing] = React.useState(null);
+      const [drag, setDrag] = React.useState(null);
+      const [toast, setToast] = React.useState(null);
+      const [order, setOrder] = React.useState([]);
+
+      /** 布局树。**原地改**（layout.js 那些算法就是这么写的），改完 bump 一下重渲染 */
+      const treeRef = React.useRef(null);
+      const seedRef = React.useRef(1);
+      /** tabId → 那一格 iframe 的 contentWindow（组件形态没有条目） */
+      const framesRef = React.useRef(new Map());
+      /** 最近一次算出来的格子矩形，命中测试按坐标反查落点时用 */
+      const paneRectsRef = React.useRef([]);
+
+      const rerender = React.useCallback(() => {
+        bump((n) => n + 1);
+      }, []);
+
+      const sync = React.useMemo(
+        () =>
+          createWorkspaceSync({
+            admit: (root) => {
+              fetch("/panes/workspaces", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ root }),
+              }).catch(() => {
+                /* 登记失败不阻塞广播：请求侧还有 realpath 与白名单两道兜底 */
+              });
+            },
+            targets: () => [...framesRef.current.values()],
+          }),
+        [],
+      );
+
+      // ── 一次性的那几样：布局算法、实例指纹、窗格清单 ─────────────────────
+      React.useEffect(() => {
+        let alive = true;
+        loadLayoutModule().then(
+          (mod) => {
+            if (alive) setLayoutApi(mod);
+          },
+          () => {
+            if (alive) setLayoutFailed(true);
+          },
+        );
+        return () => {
+          alive = false;
+        };
+      }, []);
+
+      // 实例指纹：DSH 主页一个缓存头都不带，浏览器按启发式缓存了它。实例一重启，启动图
+      // 里那批模块 rev 全换一遍，而 iframe 的地址一个字没变——浏览器给的是缓存里的旧
+      // HTML，前端拿着过期的模块清单去 import，永远停在 "Loading plugins…"。拿实例自己的
+      // moduleLoadedAt 当钥匙：重启了它就变，没重启则地址稳定、bundle 照旧走缓存。
+      React.useEffect(() => {
+        let alive = true;
+        fetch("/panes/probe", { cache: "no-store" })
+          .then((res) => res.json())
+          .then((info) => {
+            if (alive) setInstanceKey(String(info?.moduleLoadedAt ?? "").replace(/\D/g, ""));
+          })
+          .catch(() => {
+            // 拿不到就退回「每次都绕缓存」——慢一点，总好过对着转圈的空格子发呆
+            if (alive) setInstanceKey(String(Date.now()));
+          });
+        return () => {
+          alive = false;
+        };
+      }, []);
+
+      const pullKinds = React.useCallback(() => {
+        fetch("/panes/kinds", { cache: "no-store" })
+          .then((res) => res.json())
+          .then((list) => {
+            setSrcKinds(Array.isArray(list) ? list : []);
+          })
+          .catch(() => {
+            setSrcKinds([]);
+          });
+      }, []);
+      React.useEffect(() => pullKinds(), [pullKinds]);
+      React.useEffect(() => viewHub.subscribe(() => setViewTick((n) => n + 1)), []);
+
+      const kinds = React.useMemo(
+        () => mergeKinds(srcKinds ?? [], viewHub.list()),
+        [srcKinds, viewTick],
+      );
+      const kindOf = React.useCallback(
+        (id) => kinds.find((one) => one.id === id) ?? null,
+        [kinds],
+      );
+
+      // ── stage 的尺寸：让步链求解器给多少就是多少，我们只跟着量 ──────────
+      React.useEffect(() => {
+        const el = stageRef.current;
+        if (el === null || el === undefined) return;
+        const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
+      }, []);
+
+      // ── 布局树：清单与算法都到齐了才建，免得头一格是「窗格不在了」的占位 ──
+      const ready = layoutApi !== null && instanceKey !== null && srcKinds !== null;
+      if (ready && treeRef.current === null) {
+        const nextId = () => `n${seedRef.current++}`;
+        const saved = readLayout();
+        if (saved !== null) {
+          seedRef.current = saved.seed;
+          treeRef.current = saved.tree;
+        } else {
+          treeRef.current = layoutApi.makeLeaf(nextId, kinds[0]?.id ?? "");
+        }
+      }
+
+      const nextId = React.useCallback(() => `n${seedRef.current++}`, []);
+
+      // ── 存档 ────────────────────────────────────────────────────────────
+      const save = React.useCallback(() => {
+        if (treeRef.current === null) return;
+        try {
+          window.localStorage.setItem(
+            LAYOUT_KEY,
+            JSON.stringify({ seed: seedRef.current, tree: treeRef.current }),
+          );
+        } catch {
+          /* 隐私模式 / 配额满：存不下不影响本次使用 */
+        }
+      }, []);
+
+      // ── 会话跟随：cwd 一变就登记白名单 + 广播给静态页形态那些格 ──────────
+      React.useEffect(() => {
+        sync.set(workspace);
+      }, [sync, workspace]);
+
+      // ── 格子标题：原生格把 displayTitle 报上来（页头被裁掉了，不然看不出在哪个会话）
+      React.useEffect(() => {
+        const onMessage = (event) => {
+          if (event.origin !== window.origin) return;
+          const data = event.data;
+          if (data === null || typeof data !== "object") return;
+          if (data.type !== "panes:session-title") return;
+          for (const [tabId, win] of framesRef.current) {
+            if (win !== event.source) continue;
+            setTitles((prev) => ({ ...prev, [tabId]: data.title ?? "" }));
+            return;
+          }
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+      }, []);
+
+      // ── 布局计算 ────────────────────────────────────────────────────────
+      const tree = treeRef.current;
+      const panes = [];
+      const dividers = [];
+      if (tree !== null && size.w > 0 && size.h > 0) {
+        computeLayout(tree, { x: 0, y: 0, w: size.w, h: size.h }, panes, dividers);
+      }
+      paneRectsRef.current = panes;
+
+      const liveTabs = [];
+      if (tree !== null) collectTabs(tree, liveTabs);
+      // 顺序只增不动，理由见 orderTabs。用 useEffect 而不是渲染中直接 setState：
+      // 渲染期改状态会被 React 判成副作用
+      React.useEffect(() => {
+        setOrder((prev) => {
+          const next = orderTabs(prev, liveTabs);
+          return next.length === prev.length && next.every((id, i) => id === prev[i]) ? prev : next;
+        });
+        // liveTabs 每次渲染都是新数组，拿它的内容当判据
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- 见上
+      }, [liveTabs.join("|")]);
+
+      /** tabId → 它此刻该摆在哪儿、属于哪一格 */
+      const placement = new Map();
+      for (const { node, rect } of panes) {
+        const inner = bodyRect(rect);
+        for (const tab of node.tabs) {
+          placement.set(tab.id, { tab, leaf: node, rect: inner, active: node.active === tab.id });
+        }
+      }
+
+      // ── 命中测试与落定 ──────────────────────────────────────────────────
+      const hitTest = React.useCallback((clientX, clientY) => {
+        const el = stageRef.current;
+        if (el === null || el === undefined) return null;
+        const box = el.getBoundingClientRect();
+        const lx = clientX - box.left;
+        const ly = clientY - box.top;
+        for (const { node, rect } of paneRectsRef.current) {
+          if (lx < rect.x || lx > rect.x + rect.w) continue;
+          if (ly < rect.y || ly > rect.y + rect.h) continue;
+          const px = (lx - rect.x) / Math.max(1, rect.w);
+          const py = (ly - rect.y) / Math.max(1, rect.h);
+          let zone = "center";
+          if (px < EDGE) zone = "left";
+          else if (px > 1 - EDGE) zone = "right";
+          else if (py < EDGE) zone = "top";
+          else if (py > 1 - EDGE) zone = "bottom";
+          return { leafId: node.id, zone, rect };
+        }
+        return null;
+      }, []);
+
+      const drop = React.useCallback(
+        (spot, kindId, sourceLeafId, sourceTabId) => {
+          if (spot === null || treeRef.current === null || layoutApi === null) return;
+          layoutApi.dropInto(
+            treeRef.current,
+            { targetId: spot.leafId, zone: spot.zone, kind: kindId, sourceLeafId, sourceTabId },
+            nextId,
+          );
+          save();
+          rerender();
+        },
+        [layoutApi, nextId, rerender, save],
+      );
+
+      // ── 拖标签 ──────────────────────────────────────────────────────────
+      const beginDrag = React.useCallback(
+        (event, leaf, tab) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          leaf.active = tab.id;
+          rerender();
+          const state = { leafId: leaf.id, tabId: tab.id, kind: tab.kind, x: event.clientX, y: event.clientY, spot: null };
+          setDrag(state);
+          const onMove = (moveEvent) => {
+            const spot = hitTest(moveEvent.clientX, moveEvent.clientY);
+            setDrag({ ...state, x: moveEvent.clientX, y: moveEvent.clientY, spot });
+            state.spot = spot;
+            state.x = moveEvent.clientX;
+            state.y = moveEvent.clientY;
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            setDrag(null);
+            drop(state.spot, state.kind, state.leafId, state.tabId);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        },
+        [drop, hitTest, rerender],
+      );
+
+      // ── 拖分割线 ────────────────────────────────────────────────────────
+      const beginResize = React.useCallback(
+        (event, spec) => {
+          event.preventDefault();
+          const el = stageRef.current;
+          if (el === null || el === undefined) return;
+          const box = el.getBoundingClientRect();
+          const horizontal = spec.dir === "row";
+          setDrag({ resizing: true, x: event.clientX, y: event.clientY, spot: null });
+          const onMove = (moveEvent) => {
+            const pointer = horizontal ? moveEvent.clientX - box.left : moveEvent.clientY - box.top;
+            const start = horizontal ? spec.own.x : spec.own.y;
+            const span = (horizontal ? spec.own.w : spec.own.h) - DIVIDER;
+            if (span <= 0) return;
+            spec.node.ratio = Math.min(0.9, Math.max(0.1, (pointer - start) / span));
+            rerender();
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            setDrag(null);
+            save();
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        },
+        [rerender, save],
+      );
+
+      // ── 放置模式：「＋」里选完类型，鼠标带着它去挑落点 ────────────────────
+      React.useEffect(() => {
+        if (placing === null) return;
+        const onMove = (event) => {
+          setPlacing((prev) =>
+            prev === null
+              ? prev
+              : { ...prev, x: event.clientX, y: event.clientY, spot: hitTest(event.clientX, event.clientY) },
+          );
+        };
+        const onDown = (event) => {
+          // 用按下这一刻的坐标现算落点，不吃 onMove 存下来的那份——直接点（没先划过去）
+          // 时那份还是空的，会白按一下没反应
+          const spot = hitTest(event.clientX, event.clientY);
+          if (spot === null) return; // 落在空处不当作放置，继续举着
+          event.preventDefault();
+          event.stopPropagation();
+          setPlacing(null);
+          drop(spot, placing.kind, null, null);
+        };
+        const onKey = (event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          setPlacing(null);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mousedown", onDown, true);
+        window.addEventListener("keydown", onKey, true);
+        return () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mousedown", onDown, true);
+          window.removeEventListener("keydown", onKey, true);
+        };
+      }, [drop, hitTest, placing]);
+
+      // ── 画 ──────────────────────────────────────────────────────────────
+      if (layoutFailed) {
+        return h(
+          "div",
+          { style: WORKBENCH_ROOT_STYLE },
+          h(
+            "div",
+            { className: "pw-note" },
+            "布局算法拉不到（/panes/layout.js）。god-dsh-panes 没起来的话工作台画不出来——" +
+              "看一眼 /panes/probe。",
+          ),
+        );
+      }
+
+      const dragging = drag !== null || placing !== null;
+      const hint = drag?.spot ?? placing?.spot ?? null;
+
+      return h(
+        "div",
+        { style: WORKBENCH_ROOT_STYLE },
+        h(
+          "div",
+          { className: "pw-stage", ref: stageRef },
+          tree === null ? h("div", { className: "pw-note" }, "工作台准备中…") : null,
+          // 格子的框与标题栏。按布局树的顺序画——里面没有 iframe，随便换位置
+          panes.map(({ node, rect }) =>
+            h(
+              "div",
+              {
+                key: node.id,
+                className: "pw-pane",
+                style: { left: rect.x, top: rect.y, width: rect.w, height: rect.h },
+              },
+              h(
+                "div",
+                { className: "pw-head" },
+                h(
+                  "div",
+                  { className: "pw-tabs" },
+                  node.tabs.map((tab) => {
+                    const entry = kindOf(tab.kind);
+                    return h(
+                      "div",
+                      {
+                        key: tab.id,
+                        className: `pw-tab${node.active === tab.id ? " is-active" : ""}`,
+                        onMouseDown: (event) => beginDrag(event, node, tab),
+                      },
+                      h("span", null, entry?.icon ?? "❓"),
+                      h("span", { className: "pw-tab-label" }, entry?.label ?? tab.kind),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          className: "pw-tab-close",
+                          title: "关掉这个标签",
+                          onMouseDown: (event) => event.stopPropagation(),
+                          onClick: (event) => {
+                            event.stopPropagation();
+                            if (treeRef.current === null || layoutApi === null) return;
+                            layoutApi.removeTab(treeRef.current, node.id, tab.id);
+                            save();
+                            rerender();
+                          },
+                        },
+                        "×",
+                      ),
+                    );
+                  }),
+                ),
+                h("div", { className: "pw-session" }, titles[node.active] ?? ""),
+                // 「＋」就摆在标签栏右端：离要放窗格的地方最近，也不必再绕一趟 postMessage
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "pw-add",
+                    title: "打开其他服务",
+                    "aria-haspopup": "dialog",
+                    onClick: () => {
+                      // 打开这一刻正是人要看「有哪些窗格」的时刻，顺手重拉一次清单：
+                      // 实例跑着的时候 attach 进来的插件不刷新页面也看得见
+                      pullKinds();
+                      setPicking(true);
+                    },
+                  },
+                  ICON_PLUS,
+                ),
+              ),
+            ),
+          ),
+          // 内容层：**全部** iframe 与组件容器的唯一父节点，key 只增不动
+          h(
+            "div",
+            { className: "pw-layer" },
+            order.map((tabId) => {
+              const spot = placement.get(tabId);
+              if (spot === undefined) return null;
+              const entry = kindOf(spot.tab.kind);
+              return h(
+                "div",
+                {
+                  key: tabId,
+                  className: "pw-cell",
+                  style: { ...spot.rect, display: spot.active ? "" : "none" },
+                },
+                h(PaneContent, {
+                  entry,
+                  kindId: spot.tab.kind,
+                  active: spot.active,
+                  workspace,
+                  onWindow: (win) => {
+                    if (win === null) framesRef.current.delete(tabId);
+                    else {
+                      framesRef.current.set(tabId, win);
+                      // 这一格建在信号之后，补发一次当前工作区
+                      sync.refill(win);
+                    }
+                  },
+                }),
+              );
+            }),
+          ),
+          // 拖拽时盖住内容层，否则指针事件被 iframe 吞掉、拖到一半就断线
+          dragging ? h("div", { className: "pw-shield" }) : null,
+          dividers.map((spec, index) =>
+            h("div", {
+              key: `d${index}`,
+              className: `pw-divider is-${spec.dir}`,
+              style: { left: spec.rect.x, top: spec.rect.y, width: spec.rect.w, height: spec.rect.h },
+              onMouseDown: (event) => beginResize(event, spec),
+            }),
+          ),
+          hint === null ? null : h("div", { className: "pw-hint", style: hintStyle(hint) }),
+          toast === null ? null : h("div", { className: "pw-toast" }, toast),
+        ),
+        drag === null || drag.resizing === true
+          ? null
+          : h(
+              "div",
+              { className: "pw-ghost", style: { left: drag.x + 12, top: drag.y + 12 } },
+              kindOf(drag.kind)?.label ?? drag.kind,
+            ),
+        placing === null
+          ? null
+          : h(
+              "div",
+              { className: "pw-ghost", style: { left: (placing.x ?? 0) + 14, top: (placing.y ?? 0) + 14 } },
+              `${kindOf(placing.kind)?.label ?? placing.kind} —— 点一下放这儿，Esc 取消`,
+            ),
+        h(KindPicker, {
+          open: picking,
+          kinds,
+          onClose: () => setPicking(false),
+          onPick: (id) => {
+            setPicking(false);
+            setPlacing({ kind: id, x: 0, y: 0, spot: null });
+            setToast(`选好了「${kindOf(id)?.label ?? id}」——在工作台上点一下决定它放哪儿`);
+            window.setTimeout(() => setToast(null), 2600);
+          },
+        }),
+      );
+    }
+
+    /** 落点高亮该画在哪半边（中央区就整格） */
+    function hintStyle(spot) {
+      const base = { left: spot.rect.x, top: spot.rect.y, width: spot.rect.w, height: spot.rect.h };
+      if (spot.zone === "left") return { ...base, width: spot.rect.w / 2 };
+      if (spot.zone === "right") return { ...base, left: spot.rect.x + spot.rect.w / 2, width: spot.rect.w / 2 };
+      if (spot.zone === "top") return { ...base, height: spot.rect.h / 2 };
+      if (spot.zone === "bottom") return { ...base, top: spot.rect.y + spot.rect.h / 2, height: spot.rect.h / 2 };
+      return base;
+    }
+
+    /** 从会话列表快照里选出当前 cwd。返回字符串——见 Workbench 里那条注释 */
+    const selectCwd = (state) => pickWorkspace(state)?.cwd ?? "";
+    /** 从会话列表快照里选出当前会话 id（子代理会话取父会话的） */
+    const selectSessionId = (state) => pickWorkspace(state)?.sessionId ?? "";
+    /** 从会话列表快照里选出当前会话的显示名 */
+    const selectTitle = (state) => pickWorkspace(state)?.title ?? "";
+
+    /**
+     * 读布局存档。坏数据一律当没有——不该把工作台钉死在白屏上。
+     *
+     * @returns {{ seed: number, tree: any } | null} 存档
+     */
+    function readLayout() {
+      try {
+        const raw = window.localStorage.getItem(LAYOUT_KEY);
+        if (raw === null) return null;
+        const saved = JSON.parse(raw);
+        if (saved === null || typeof saved !== "object" || saved.tree === undefined) return null;
+        return { seed: typeof saved.seed === "number" ? saved.seed : 1, tree: saved.tree };
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * 装工作台：接管宿主的 `conversation` 座。
+     *
+     * `ctx.slots.inject` 那一层不能省——**座位只在声明它的那条 entry 挂载期间存在**，
+     * 往一个没声明的座位注册是当场抛错，而这发生在 apply 期，整页只剩一句
+     * "Failed to load plugins"。`inject` 会等它活过来再跑我们这段，owner 重挂载时还会
+     * 重跑一遍。
+     *
+     * `priority: -1` 是硬要求：single 座同优先级重复注册直接抛
+     * `single slot "conversation" already has a registration at priority 0 —
+     * register at a different priority to shadow it (lowest renders)`。
+     *
+     * **不重新声明子座。** `conversation` 的占用者本来可以声明输入 / 会话 / hero 那几个
+     * 子座，但工作台一个都不需要——声明了就得管，而我们只想要一块地方。
+     *
+     * @param {any} ctx 客户端根上下文
+     */
+    function installWorkbench(ctx) {
+      injectWorkbenchStyle();
+      ctx.slots.inject("conversation", () =>
+        ctx.slots.register({ name: "conversation", priority: -1 }, Workbench),
+      );
+    }
+
     /**
      * 进窗格模式。
      *
      * @param {any} ctx 客户端根上下文
      * @param {{ column?: string, viewIndex?: number, hideHeader?: boolean,
-     *           openDetails?: boolean, sidebarShell?: boolean, selfCheck?: boolean }} mode 这一格的取值
+     *           openDetails?: boolean, selfCheck?: boolean }} mode 这一格的取值
      */
     function installPaneMode(ctx, mode) {
       // 自检**一个字都不裁**：它验的就是「界面还是不是原来那个形状」，裁过之后
@@ -1177,16 +2308,6 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         };
         openWhenWired(0);
       }
-      if (mode.sidebarShell === true) {
-        watchSidebarCollapse();
-        // 工作台里的侧栏走跟普通侧栏一致的 footer（模式切换＋窗格菜单＋设置）。设置
-        // 面板是 fixed 铺满 iframe 视口的模态，280px 宽的格子里会被挤扁——所以盯着它
-        // 出没、喊外壳把这一格临时铺满整个窗口，见 watchModalDialog
-        registerFooterBar(ctx, { withAdd: true });
-        watchModalDialog(ctx);
-        // 会话列表格是「跟随会话」的权威信号源：用户在这格点会话，cwd 报给外壳转播
-        reportCurrentSession(ctx);
-      }
       if (mode.viewIndex !== undefined) {
         selectViewByIndex(mode.viewIndex);
         // 视图选择按会话存，换到没选过轨迹的会话就回落成对话——挂个常驻的盯守，
@@ -1195,27 +2316,72 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       }
     }
 
-    // 客户端 cordis 对未声明的服务是**抛错**、不是给 undefined，所以要碰的服务必须列全
+    /**
+     * 客户端 cordis 对未声明的服务是**抛错**、不是给 undefined，所以要碰的服务必须列全。
+     *
+     * **`paneViews` 刻意不在这张表里。** 整插件级的 `inject` 是**等待语义**：panes 的
+     * client 半没起来（没装、版本旧、attach 顺序在后）时整个 fiber 会静默 PENDING，
+     * 连对话 / 轨迹那几格的裁切都不生效——为一个「有更好，没有也能用」的服务赔上全部
+     * 能力，不划算。局部 `ctx.inject(["paneViews"], …)` 的语义正好：服务缺席时那段回调
+     * 根本不跑，组件形态窗格只是不出现。
+     */
     exports.inject = ["slots", "sessions", "layout"];
 
     /**
      * @param {any} ctx 客户端根上下文
      */
     exports.apply = (ctx) => {
-      // 底栏的官方图标风样式，裸页面与工作台侧栏都用，无条件注入一次
+      // 底栏的官方图标风样式，裸页面与工作台都用，无条件注入一次
       injectFooterBarStyle();
 
       const paneKind = new URLSearchParams(window.location.search).get("pane");
+
+      // 组件形态窗格的镜子接上服务。**局部注入**：`paneViews` 不在场时这段回调根本不跑，
+      // 镜子保持空清单——组件形态窗格只是不出现，别的能力一件不少
+      ctx.inject(["paneViews"], (scoped) => {
+        scoped.effect(
+          () => viewHub.attach(scoped.paneViews),
+          "god-pane-native-views: 跟住组件形态窗格清单",
+        );
+      });
+
+      if (paneKind === WORKBENCH_KIND) {
+        // 工作台页：左边就是原生侧栏本体，底栏照挂模式切换钮（这回是切回普通界面）
+        registerFooterBar(ctx);
+        installWorkbench(ctx);
+        return;
+      }
       if (paneKind === null) {
-        // 普通界面只给模式切换那一枚，不给「＋」：见 registerFooterBar 那张表
-        registerFooterBar(ctx, { withAdd: false });
-        // 普通界面把「第三方业务窗格」注册成 DSH 原生视图页签（挂在「对话/轨迹」旁）——
-        // A 方案：服务页面一份、原生 tab 用 iframe 引同一份。见 registerNativeViews。
+        registerFooterBar(ctx);
+        // 普通界面把「第三方业务窗格」挂成「对话 / 轨迹」旁边的原生视图页签，
+        // 优先组件形态、没有组件才 iframe。见 registerNativeViews
         registerNativeViews(ctx);
         return;
       }
       const paneMode = PANE_MODES[paneKind];
       if (paneMode !== undefined) installPaneMode(ctx, paneMode);
+    };
+
+    /**
+     * 调试出口，同时也是门禁摸得到这些纯函数的**唯一**入口。
+     *
+     * 这个文件是手写的模块表条目：整份代码住在一个 factory 闭包里，除了 `exports` 那三样
+     * 没有任何外部可见的符号。而工作台里最该单独测的恰恰是几段纯逻辑——两种形态怎么合并、
+     * cwd 变了发几条消息、内容层的孩子怎么排序。把它们挂在这里，浏览器控制台里也能直接问
+     * 「此刻合并出来的清单长什么样」，比翻编译产物快（同款做法见 god-slot-probe 的
+     * `window.__slotProbe`）。
+     *
+     * 只挂**纯函数**：有状态的东西（布局树、iframe 登记处）住在 React 组件里，从这里够
+     * 不着，也不该够得着。
+     */
+    window.__godPanesWorkbench = {
+      mergeKinds,
+      createWorkspaceSync,
+      createViewHub,
+      computeLayout,
+      orderTabs,
+      pickWorkspace,
+      hintStyle,
     };
 
     return module.exports;

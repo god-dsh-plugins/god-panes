@@ -1,13 +1,18 @@
 /**
- * client bundle 的可加载性门禁。
+ * client bundle 的可加载性 + 工作台那几段纯逻辑的门禁。
  *
- * 这个文件是被一次真事故逼出来的：CSS 注释里写了一对反引号，而那整段 CSS 是模板字符串
- * ——字符串当场被截断，后半截变成裸标识符，bundle 解析失败。表现是浏览器里一句
+ * 这个文件最早是被一次真事故逼出来的：CSS 注释里写了一对反引号，而那整段 CSS 是模板
+ * 字符串——字符串当场被截断，后半截变成裸标识符，bundle 解析失败。表现是浏览器里一句
  * "failed to import loader entry … loaded without register"，而 `node --check` 照样绿。
  *
- * 所以这里不查风格、不查逻辑，只回答一个问题：**把这份 bundle 丢进浏览器，它能不能把
- * 自己注册进模块表**。顶层跑通、factory 跑通、每种窗格类型都 apply 一遍——凡是能让
- * ModuleLoader 收不到注册的错，都该在这里当场炸出来。
+ * 所以头几条不查风格、不查逻辑，只回答一个问题：**把这份 bundle 丢进浏览器，它能不能把
+ * 自己注册进模块表**。顶层跑通、factory 跑通、每种窗格类型都 apply 一遍。
+ *
+ * v2 之后又多了一摊：外壳搬进了 runtime，工作台的合并 / 转播 / 排序几段纯逻辑挂在
+ * `window.__godPanesWorkbench` 上（见 client.js 末尾那段注释），下半篇测的就是它们。
+ *
+ * 替身**跟浏览器一样挑剔**：没桩到的 API 以 TypeError 失败，那正是「这段代码在浏览器里
+ * 会炸」的信号，不该被一个万能 Proxy 吞掉。
  */
 
 import { readFileSync } from "node:fs";
@@ -60,6 +65,37 @@ interface Observed {
   fire: () => void;
 }
 
+/** bundle 挂在假 window 上的那个调试出口，也是这份门禁摸纯函数的唯一入口 */
+interface WorkbenchInternals {
+  mergeKinds: (
+    srcKinds: unknown,
+    views: unknown[],
+  ) => {
+    id: string;
+    label: string;
+    icon: string;
+    description: string;
+    group: string;
+    src: string | null;
+    component: unknown;
+  }[];
+  createWorkspaceSync: (options: {
+    admit: (cwd: string) => void;
+    targets: () => { postMessage: (message: unknown, origin: string) => void }[];
+  }) => {
+    set: (workspace: unknown) => boolean;
+    refill: (win: unknown) => boolean;
+    current: () => unknown;
+  };
+  createViewHub: () => {
+    attach: (service: unknown) => () => void;
+    list: () => unknown[];
+    subscribe: (fn: () => void) => () => void;
+  };
+  orderTabs: (previous: string[], liveIds: string[]) => string[];
+  pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
+}
+
 /**
  * 造一个刚好够 client.js 跑起来的假浏览器。
  *
@@ -74,6 +110,8 @@ interface Observed {
  *   视图页签按钮可点」的用例用——默认的假 document 查什么都是空
  * @param observed 收 bundle 挂的每一个 MutationObserver：观察选项 + 一个手动触发回调的
  *   把手，给「要验常驻盯守真的会重新点页签」的用例用
+ * @param windowOut 收那只假 window 本身——bundle 会往它上面挂调试出口，而
+ *   `windowExtra` 是被展开进一个**新对象**的，从外面那份读不到 bundle 写进去的东西
  * @returns 那份注册；bundle 没调 load 就是 null
  */
 function loadBundle(
@@ -82,6 +120,7 @@ function loadBundle(
   windowExtra: Record<string, unknown> = {},
   documentExtra: Record<string, unknown> = {},
   observed: Observed[] = [],
+  windowOut: Record<string, unknown>[] = [],
 ): Registration | null {
   const code = readFileSync(CLIENT_PATH, "utf8");
   let registered: Registration | null = null;
@@ -108,6 +147,7 @@ function loadBundle(
     HTMLTextAreaElement: { prototype: {} },
     ...windowExtra,
   };
+  windowOut.push(fakeWindow as unknown as Record<string, unknown>);
   const fakeDocument = {
     createElement: () => makeElement(),
     head: { appendChild(): void {} },
@@ -160,6 +200,36 @@ function loadBundle(
   return registered;
 }
 
+/**
+ * 跑一遍 factory，顺手把调试出口掏出来。
+ *
+ * @returns exports 与工作台那几段纯逻辑
+ */
+function loadInternals(): WorkbenchInternals {
+  const windowOut: Record<string, unknown>[] = [];
+  const registered = loadBundle("", false, {}, {}, [], windowOut);
+  registered?.factory(fakeHostRequire);
+  const internals = windowOut[0]?.["__godPanesWorkbench"] as WorkbenchInternals | undefined;
+  if (internals === undefined) throw new Error("bundle 没挂出 window.__godPanesWorkbench");
+  return internals;
+}
+
+/** 一只假 window，只认 postMessage——转播那条链的收方就长这样 */
+function fakeFrameWindow(): {
+  win: { postMessage: (message: unknown, origin: string) => void };
+  got: unknown[];
+} {
+  const got: unknown[] = [];
+  return {
+    win: {
+      postMessage(message: unknown): void {
+        got.push(message);
+      },
+    },
+    got,
+  };
+}
+
 /** 一个只认 react 的假模块表——宿主传进 factory 的就是这种东西，不是 Node 的 require。 */
 function fakeHostRequire(name: string): unknown {
   if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
@@ -170,7 +240,7 @@ function fakeHostRequire(name: string): unknown {
   };
 }
 
-/** 一个会记事的假浏览器面：谁挂了监听、往外壳发了什么、localStorage 里躺着什么 */
+/** 一个会记事的假浏览器面：谁挂了监听、往外发了什么、localStorage 里躺着什么 */
 interface Wired {
   /** 按事件名分桶的监听器，用来手动放一个 storage 事件进去 */
   listeners: Record<string, ((event: unknown) => void)[]>;
@@ -240,6 +310,8 @@ function sessionCtx(initial: Record<string, unknown>): SessionSpy {
       },
       register: (): (() => void) => (): void => {},
     },
+    // 局部注入：`paneViews` 不在场时这段回调根本不跑——工作台照旧，只是没有组件形态窗格
+    inject: (): void => {},
     sessions: {
       list: {
         getSnapshot: (): Record<string, unknown> => snapshot.value,
@@ -284,7 +356,9 @@ describe("client bundle", () => {
   it("factory 跑得通，并按客户端 cordis 的要求列全要碰的服务", () => {
     const registered = loadBundle("");
     const exports = registered?.factory(fakeHostRequire) ?? {};
-    // 未声明的服务在客户端 cordis 是抛错、不是给 undefined，所以这张表少一个就崩一格
+    // 未声明的服务在客户端 cordis 是抛错、不是给 undefined，所以这张表少一个就崩一格。
+    // **paneViews 刻意不在里面**：整插件级 inject 是等待语义，panes 的 client 半没起来
+    // 会让整个 fiber 静默 PENDING，连对话 / 轨迹那几格的裁切都不生效
     expect(exports["inject"]).toEqual(["slots", "sessions", "layout"]);
     expect(typeof exports["apply"]).toBe("function");
   });
@@ -297,7 +371,13 @@ describe("client bundle", () => {
    * 一行都不执行——那次 observe 选项非法的事故正是这么漏过门禁的。
    */
   const fakeCtx = (): Record<string, unknown> => ({
-    slots: { inject: (): void => {}, register: (): void => {} },
+    slots: {
+      inject: (_name: string, factory: () => unknown): void => {
+        factory();
+      },
+      register: (): (() => void) => (): void => {},
+    },
+    inject: (): void => {},
     sessions: {
       list: {
         getSnapshot: () => ({ byId: {}, ids: [], current: null }),
@@ -312,15 +392,17 @@ describe("client bundle", () => {
     },
   });
 
-  // 每种类型都要 apply 一遍：paneModeCss 是模板字符串拼出来的，只有真跑到才暴露截断
+  // 每种类型都要 apply 一遍：paneModeCss 是模板字符串拼出来的，只有真跑到才暴露截断。
+  // `sidebar` 在 v2 删了（左栏就是原生侧栏本体，不再是一格 iframe），`workbench` 是新来的
   it.each([
     "chat",
     "trajectory",
     "composer",
     "details",
-    "sidebar",
     "full",
     "contract",
+    "workbench",
+    "sidebar",
     "不认识的类型",
   ])("?pane=%s 能 apply 而不抛", (kind) => {
     const registered = loadBundle(`?pane=${kind}`);
@@ -342,19 +424,53 @@ describe("client bundle", () => {
     }).not.toThrow();
   });
 
-  it("没有 ?pane= 参数时只挂模式切换那一枚——不裁任何东西、不碰 sessions/layout/effect", () => {
+  // 模块表探针：外壳进 runtime 这条路成不成立，全看那七个平台种子词此刻拿不拿得到。
+  // slot-probe 当年查错了表、判定 primitives「require 不到」，把 v1 推去了门外静态页那条
+  // 路——所以自检格必须逐个真问一遍宿主，而不是照着一张写死的表打勾。
+  it("?pane=contract 把七个平台种子词逐个问了一遍宿主", () => {
+    const asked: string[] = [];
+    const recordingRequire = (name: string): unknown => {
+      asked.push(name);
+      return fakeHostRequire(name);
+    };
+    const registered = loadBundle("?pane=contract", true);
+    const exports = registered?.factory(recordingRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+    expect(asked).toEqual(
+      expect.arrayContaining([
+        "react",
+        "react/jsx-runtime",
+        "react-dom",
+        "react-dom/client",
+        "@deepseek-ai/cordis",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-primitives",
+      ]),
+    );
+  });
+
+  it("拿不到 primitives 也要能 apply——那一整批是可有可无的，不该炸掉整个插件", () => {
+    // fakeHostRequire 对 react 之外一律抛错，正是「宿主没把 primitives 共享进模块表」
+    // 那种情形；工作台该退回自己画的朴素弹窗，而不是整页 Failed to load plugins
+    const registered = loadBundle("?pane=workbench");
+    expect(() => {
+      const exports = registered?.factory(fakeHostRequire) ?? {};
+      (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+    }).not.toThrow();
+  });
+
+  it("没有 ?pane= 参数时只挂模式切换那一枚——不裁任何东西、不碰 sessions/layout", () => {
     const registered = loadBundle("");
     const exports = registered?.factory(fakeHostRequire) ?? {};
     const apply = exports["apply"] as (ctx: unknown) => void;
-    let injectedSlotName: unknown = null;
+    const injectedSlotNames: unknown[] = [];
     const registeredIds: unknown[] = [];
     let layoutTouched = false;
     let sessionsTouched = false;
-    let effectTouched = false;
     const ctx = {
       slots: {
-        inject: (name: string, factory: () => unknown[]): void => {
-          injectedSlotName = name;
+        inject: (name: string, factory: () => unknown): void => {
+          injectedSlotNames.push(name);
           factory(); // 触发工厂函数，确认里面的 register 调用不抛
         },
         register: (spec: { id?: unknown }): (() => void) => {
@@ -362,6 +478,7 @@ describe("client bundle", () => {
           return (): void => {};
         },
       },
+      inject: (): void => {},
       sessions: {
         list: {
           getSnapshot: (): unknown => {
@@ -382,29 +499,27 @@ describe("client bundle", () => {
           layoutTouched = true;
         },
       },
-      effect: (): void => {
-        effectTouched = true;
+      effect: (factory: () => unknown): void => {
+        factory();
       },
     };
     apply(ctx);
-    // 普通界面只挂模式切换那一枚。「＋ 打开其他服务」是工作台侧栏格专属——普通界面
-    // 走的是「对话 / 轨迹」旁那排原生视图页签，不需要再开一个弹窗选一次
-    expect(injectedSlotName).toBe("sidebar.footer.action");
+    // 普通界面只挂模式切换那一枚。「＋ 打开其他服务」在 v2 摆在 stage 的标签栏右端，
+    // 侧栏这边一枚都不给
+    expect(injectedSlotNames).toEqual(["sidebar.footer.action"]);
     expect(registeredIds).toEqual(["panes-mode"]);
     // 没走任何裁剪逻辑——那是窗格模式才做的事，裸页面不该碰
     expect(layoutTouched).toBe(false);
     expect(sessionsTouched).toBe(false);
-    expect(effectTouched).toBe(false);
   });
 
   // 模式切换按钮（裸页面底栏第一枚）的点击要真的点一下才测得到：onClick 藏在 React 元素里，
   // 默认那个假 createElement 把 props 丢了，拿不到。这里换一个会收 props 的假 React，把
-  // 注册进去的第一个组件渲染出来、掏出 onClick，点一下验它走的是「原地切到 /panes」。
+  // 注册进去的第一个组件渲染出来、掏出 onClick，点一下验它去的是工作台。
   //
-  // 这是 0.2.1 修的那个 bug 的延续：原来「普通标签页新开标签、独立窗口原地打开」两条路由，
-  // 现在统一成模式切换——原地把当前页换成 /panes，不再开第二个窗口。会话在服务端、不随页
-  // 面走，原地切换没有丢现场的问题。
-  it("模式切换点击原地切到 /panes，不再新开窗口", () => {
+  // v1 去的是 /panes（一张门外的静态页）；v2 外壳进了 runtime，落点变成同一页的
+  // ?pane=workbench——/panes 只剩一条 302 送到这儿。
+  it("模式切换点击原地切到 /?pane=workbench，不再新开窗口", () => {
     const openCalls: string[][] = [];
     const location = { search: "", href: "http://127.0.0.1:0/" };
     const registered = loadBundle("", false, {
@@ -432,12 +547,11 @@ describe("client bundle", () => {
           factory();
         },
         register: (_spec: unknown, comp: ModeComponent): (() => void) => {
-          // 就在注册回调里把第一个组件渲染出来：这里 comp 一定非空，不用拿 null 联合
-          // 类型绕来绕去（第一个注册的是模式切换）
           if (box.rendered === null) box.rendered = comp({});
           return (): void => {};
         },
       },
+      inject: (): void => {},
       sessions: {
         list: {
           getSnapshot: (): unknown => ({ byId: {}, ids: [], current: null }),
@@ -446,22 +560,23 @@ describe("client bundle", () => {
         open: (): void => {},
       },
       layout: { openDetails: (): void => {} },
-      effect: (): void => {},
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
     };
     (exports["apply"] as (ctx: unknown) => void)(ctx);
     const onClick = box.rendered?.props.onClick;
     expect(typeof onClick).toBe("function");
 
-    // 模式切换：原地把当前页换成 /panes，不开新窗口
     onClick?.();
     expect(openCalls).toEqual([]);
-    expect(location.href).toBe("/panes");
+    expect(location.href).toBe("/?pane=workbench");
   });
 
   // ── 跟随会话 ────────────────────────────────────────────────────
-  // 工作台左边那格点了别的会话，对话 / 轨迹 / 输入框几格得跟着切。走的是宿主持久化
-  // 选择那把钥匙（同源 iframe 共享 localStorage，别的 window 写它就来 storage 事件），
-  // 不是外壳转播——外壳那条载的是 cwd，喂的是第三方窗格。
+  // 工作台里几格原生视图得跟着原生侧栏切会话。走的是宿主持久化选择那把钥匙（同源 iframe
+  // 共享 localStorage，别的 window 写它就来 storage 事件），不是 stage 转播——stage 那条
+  // 载的是 cwd，喂的是静态页形态的第三方窗格。
 
   it("原生格跟着 storage 事件切会话", () => {
     const wired = wiredWindow({ [SELECTION_KEY]: JSON.stringify({ sessionId: "s1" }) });
@@ -528,160 +643,6 @@ describe("client bundle", () => {
     expect(spy.opened).toEqual([]);
   });
 
-  // 上报当前会话挂的是 sessions.list.subscribe，那个列表任何一点动静都通知（标题变了、
-  // 某个会话在跑…）。不去重的话十几秒能发出二十几条一模一样的消息，外壳每条都要 POST
-  // 一次白名单再广播一轮。
-  it("会话列表格上报当前会话要去重：sessionId + cwd 没变就不再发", () => {
-    const wired = wiredWindow();
-    const registered = loadBundle("?pane=sidebar", false, wired.extra);
-    const exports = registered?.factory(fakeHostRequire) ?? {};
-    const spy = sessionCtx({
-      ids: ["s1"],
-      byId: { s1: { blank: false, cwd: "D:\\work", displayTitle: "甲" } },
-      current: "s1",
-      phase: "ready",
-    });
-    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
-    const current = (): Record<string, unknown>[] =>
-      wired.posted.filter((one) => one["type"] === "panes:current-session");
-    expect(current().length).toBe(1);
-
-    // 列表动了十次，值一个没变——一条都不该再发
-    for (let i = 0; i < 10; i += 1) spy.notify();
-    expect(current().length).toBe(1);
-
-    // 真换了会话才再发一条
-    spy.snapshot.value = {
-      ids: ["s1", "s2"],
-      byId: {
-        s1: { blank: false, cwd: "D:\\work", displayTitle: "甲" },
-        s2: { blank: false, cwd: "D:\\other", displayTitle: "乙" },
-      },
-      current: "s2",
-      phase: "ready",
-    };
-    spy.notify();
-    expect(current().length).toBe(2);
-    expect(current()[1]?.["cwd"]).toBe("D:\\other");
-  });
-
-  // 工作台侧栏那格是「＋」唯一的宿主，而它点下去只发一条消息：弹窗归外壳画。本地再
-  // 开一份就是在窄 iframe 里叠出第二个模态，遮罩被边界裁着点不到，只能刷新那一格才关
-  // 得掉——所以这里连 useState 的 setter 被调用都要钉死为零次。
-  it("工作台侧栏底栏两枚都在，点「＋」只发消息给外壳、不在 iframe 里自己开模态", () => {
-    const wired = wiredWindow();
-    const registered = loadBundle("?pane=sidebar", false, wired.extra);
-    interface El {
-      type: unknown;
-      props: Record<string, unknown>;
-      children: unknown[];
-    }
-    const setCalls: unknown[] = [];
-    const hostRequire = (name: string): unknown => {
-      if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
-      return {
-        createElement: (type: unknown, props: Record<string, unknown>, ...children: unknown[]): El => ({
-          type,
-          props,
-          children,
-        }),
-        useState: (initial: unknown) => [
-          initial,
-          (next: unknown): void => {
-            setCalls.push(next);
-          },
-        ],
-        useEffect: (): void => {},
-      };
-    };
-    const exports = registered?.factory(hostRequire) ?? {};
-    const ids: unknown[] = [];
-    const comps: ((props: { wide?: boolean }) => El)[] = [];
-    const spy = sessionCtx({
-      ids: ["s1"],
-      byId: { s1: { blank: false, cwd: "D:\\work" } },
-      current: "s1",
-      phase: "ready",
-    });
-    const ctx = {
-      ...spy.ctx,
-      slots: {
-        inject: (_name: string, factory: () => unknown[]): void => {
-          factory();
-        },
-        register: (
-          spec: { id?: unknown },
-          comp: (props: { wide?: boolean }) => El,
-        ): (() => void) => {
-          ids.push(spec.id);
-          comps.push(comp);
-          return (): void => {};
-        },
-      },
-    };
-    (exports["apply"] as (c: unknown) => void)(ctx);
-
-    // 工作台侧栏格两枚都在（普通界面只有前一枚，见上面那条用例）
-    expect(ids).toEqual(["panes-mode", "panes-add"]);
-    // ＋ 现在直接就是那颗按钮，没有外层包装 div（页内弹窗那套全删了）
-    const button = comps[1]?.({});
-    expect(button?.type).toBe("button");
-    const onClick = button?.props["onClick"] as ((event: unknown) => void) | undefined;
-    expect(typeof onClick).toBe("function");
-
-    onClick?.(null);
-    const modalCalls = wired.posted.filter((one) => one["type"] === "panes:kinds-modal");
-    expect(modalCalls.length).toBe(1);
-    // 关键：一个本地状态都没置起来（这颗按钮现在压根没有 useState）
-    expect(setCalls).toEqual([]);
-  });
-
-  // DSH 设置面板是 fixed 铺满 + 800px 居中卡片，渲染在侧栏格自己那个 document 里；
-  // 280px 宽的 iframe 里 100vw 就是 280，卡片被 max-width: calc(100vw - 48px) 压成
-  // 232px、整张面板挤成一条。修法在外壳那边（把这一格临时铺满窗口），这一侧只报状态。
-  it("侧栏格弹了模态就喊外壳铺满，收了再喊收回，状态不翻转不重发", () => {
-    const wired = wiredWindow();
-    const box = { present: false };
-    const observed: Observed[] = [];
-    const registered = loadBundle(
-      "?pane=sidebar",
-      false,
-      wired.extra,
-      {
-        // 只有模态那条选择器给东西，其余一律 null——侧栏折叠那条盯守因此早早返回，
-        // 不会跟这条用例抢戏
-        querySelector: (selector: string): unknown =>
-          selector === '[role="dialog"][aria-modal="true"]' && box.present ? { tag: "div" } : null,
-      },
-      observed,
-    );
-    const exports = registered?.factory(fakeHostRequire) ?? {};
-    const spy = sessionCtx({ ids: [], byId: {}, current: null, phase: "ready" });
-    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
-    const modals = (): Record<string, unknown>[] =>
-      wired.posted.filter((one) => one["type"] === "panes:modal");
-
-    // 起手没有模态：一条都不发（别拿一句 open:false 去打扰外壳）
-    expect(modals()).toEqual([]);
-    // 模态是整棵子树进出，childList 就够——不必收 attributes
-    const watch = observed.at(-1);
-    expect(watch?.options).toEqual({ subtree: true, childList: true });
-
-    box.present = true;
-    watch?.fire();
-    expect(modals()).toEqual([{ type: "panes:modal", open: true }]);
-
-    // DOM 又动了两次但模态还在——不重发
-    watch?.fire();
-    watch?.fire();
-    expect(modals().length).toBe(1);
-
-    box.present = false;
-    watch?.fire();
-    expect(modals().length).toBe(2);
-    expect(modals()[1]?.["open"]).toBe(false);
-  });
-
   // 视图选择是**按会话存的**（ui-conversation 那个 session scope 的 chat store 里一个
   // view 字段）。启动时选一次只管住当时连上的那个会话——实测从 A3 切到 A1 后轨迹格
   // 显示的是对话内容，切回 A3 又是轨迹。所以那一格挂个常驻的盯守：页签一旦不是选中态
@@ -746,5 +707,348 @@ describe("client bundle", () => {
     tab1.className = "";
     watch?.fire();
     expect(clicks).toEqual([1, 1]);
+  });
+});
+
+// ══ 工作台 ═══════════════════════════════════════════════════════════════════
+
+describe("?pane=workbench 接管 conversation 座", () => {
+  /**
+   * 跑一遍工作台那条分支，把 `ctx.slots` 上发生的事全记下来。
+   *
+   * @returns 注册的 spec 与经过的 slots.inject
+   */
+  function applyWorkbench(): { injected: unknown[]; specs: Record<string, unknown>[] } {
+    const registered = loadBundle("?pane=workbench");
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const injected: unknown[] = [];
+    const specs: Record<string, unknown>[] = [];
+    const ctx = {
+      slots: {
+        inject: (name: string, factory: () => unknown): void => {
+          injected.push(name);
+          factory();
+        },
+        register: (spec: Record<string, unknown>): (() => void) => {
+          specs.push(spec);
+          return (): void => {};
+        },
+      },
+      inject: (): void => {},
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
+        open: (): void => {},
+        openSubagent: (): void => {},
+      },
+      layout: { openDetails: (): void => {} },
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
+    };
+    (exports["apply"] as (c: unknown) => void)(ctx);
+    return { injected, specs };
+  }
+
+  it("经 slots.inject 注册进 conversation 座，priority 必须是 -1", () => {
+    const { injected, specs } = applyWorkbench();
+    // inject 那一层不能省：座位只在声明它的那条 entry 挂载期间存在，往没声明的座位
+    // 注册是当场抛错，而那发生在 apply 期——整页只剩一句 Failed to load plugins
+    expect(injected).toContain("conversation");
+    const seat = specs.find((one) => one["name"] === "conversation");
+    expect(seat).toBeDefined();
+    // single 座同优先级重复注册直接抛：
+    // single slot "conversation" already has a registration at priority 0 —
+    // register at a different priority to shadow it (lowest renders)
+    expect(seat?.["priority"]).toBe(-1);
+  });
+
+  it("不重新声明 conversation 的子座——工作台一个都不需要，声明了就得管", () => {
+    const { specs } = applyWorkbench();
+    const seat = specs.find((one) => one["name"] === "conversation");
+    expect(seat?.["children"]).toBeUndefined();
+  });
+
+  it("工作台页照挂模式切换钮（这回是切回普通界面），但不挂「＋」", () => {
+    const { specs } = applyWorkbench();
+    const footer = specs.filter((one) => one["name"] === "sidebar.footer.action");
+    expect(footer.map((one) => one["id"])).toEqual(["panes-mode"]);
+  });
+});
+
+describe("两种形态合并：同 id 组件形态赢", () => {
+  const srcKinds = [
+    { id: "chat", label: "对话", icon: "💬", src: "/?pane=chat", group: "native" },
+    { id: "star", label: "星轨(页面)", icon: "🪐", src: "/pane-star", description: "静态页那份" },
+    { id: "files", label: "文件", icon: "📁", src: "/pane-files" },
+  ];
+  const StarPane = (): null => null;
+
+  it("组件盖掉同 id 那份的渲染方式，位置留在原处", () => {
+    const { mergeKinds } = loadInternals();
+    const merged = mergeKinds(srcKinds, [
+      { id: "star", label: "星轨", icon: "🪐", component: StarPane, group: "third" },
+    ]);
+    // 位置不动：菜单顺序不该因为一个插件晚注册就跳动
+    expect(merged.map((one) => one.id)).toEqual(["chat", "star", "files"]);
+    const star = merged.find((one) => one.id === "star");
+    expect(star?.component).toBe(StarPane);
+    expect(star?.label).toBe("星轨");
+    // src 留着不删：它此刻用不上，但「这个窗格也有独立页面」这件事记着没坏处
+    expect(star?.src).toBe("/pane-star");
+    // 只有 src 的那两个照旧没有组件
+    expect(merged.find((one) => one.id === "files")?.component).toBeNull();
+  });
+
+  it("只有组件形态的窗格也进清单，追加在末尾", () => {
+    const { mergeKinds } = loadInternals();
+    const merged = mergeKinds(srcKinds, [
+      { id: "dialogram", label: "图", icon: "🕸", component: StarPane },
+    ]);
+    expect(merged.map((one) => one.id)).toEqual(["chat", "star", "files", "dialogram"]);
+    expect(merged.at(-1)?.group).toBe("third"); // 缺省第三方
+  });
+
+  it("形状不对的一律跳过，不抛——一条坏数据不该让整个工作台空白", () => {
+    const { mergeKinds } = loadInternals();
+    expect(
+      mergeKinds(
+        [null, 42, { id: "无 src" }, { src: "/无 id" }, ...srcKinds],
+        [null, { id: "没组件" }, { component: StarPane }],
+      ).map((one) => one.id),
+    ).toEqual(["chat", "star", "files"]);
+    // 清单整个拉不到时也别炸
+    expect(mergeKinds(null, [])).toEqual([]);
+  });
+});
+
+describe("cwd 变了：先登记白名单再广播", () => {
+  it("换会话 → POST 一次 + 每格发一条 panes:set-workspace", () => {
+    const { createWorkspaceSync } = loadInternals();
+    const admitted: string[] = [];
+    const a = fakeFrameWindow();
+    const b = fakeFrameWindow();
+    const sync = createWorkspaceSync({
+      admit: (cwd) => admitted.push(cwd),
+      targets: () => [a.win, b.win],
+    });
+
+    expect(sync.set({ sessionId: "s1", cwd: "D:\\work", title: "甲" })).toBe(true);
+    // 登记在广播之前：静态页拿 cwd 去请求自己的服务端路由，那边要查白名单
+    expect(admitted).toEqual(["D:\\work"]);
+    expect(a.got).toEqual([{ type: "panes:set-workspace", sessionId: "s1", cwd: "D:\\work", title: "甲" }]);
+    expect(b.got.length).toBe(1);
+  });
+
+  it("值没变就一条都不发——会话列表一动就重渲染，不挡一下十几秒能 POST 二十几次", () => {
+    const { createWorkspaceSync } = loadInternals();
+    const admitted: string[] = [];
+    const a = fakeFrameWindow();
+    const sync = createWorkspaceSync({ admit: (cwd) => admitted.push(cwd), targets: () => [a.win] });
+    const workspace = { sessionId: "s1", cwd: "D:\\work", title: "甲" };
+    sync.set(workspace);
+    for (let i = 0; i < 10; i += 1) sync.set({ ...workspace, title: `标题变了${i}` });
+    expect(admitted).toEqual(["D:\\work"]);
+    expect(a.got.length).toBe(1);
+
+    // 真换了会话才再来一轮
+    expect(sync.set({ sessionId: "s2", cwd: "D:\\other", title: "乙" })).toBe(true);
+    expect(admitted).toEqual(["D:\\work", "D:\\other"]);
+    expect(a.got.length).toBe(2);
+  });
+
+  it("格子建在信号之后：load 完补发一次", () => {
+    const { createWorkspaceSync } = loadInternals();
+    const early = fakeFrameWindow();
+    const late = fakeFrameWindow();
+    const sync = createWorkspaceSync({ admit: (): void => {}, targets: () => [early.win] });
+    sync.set({ sessionId: "s1", cwd: "D:\\work", title: "甲" });
+    expect(late.got).toEqual([]);
+    expect(sync.refill(late.win)).toBe(true);
+    expect(late.got).toEqual([{ type: "panes:set-workspace", sessionId: "s1", cwd: "D:\\work", title: "甲" }]);
+  });
+
+  it("还没有当前工作区时 refill 什么都不发", () => {
+    const { createWorkspaceSync } = loadInternals();
+    const win = fakeFrameWindow();
+    const sync = createWorkspaceSync({ admit: (): void => {}, targets: () => [] });
+    expect(sync.refill(win.win)).toBe(false);
+    expect(win.got).toEqual([]);
+  });
+
+  it("cwd 从会话快照里挑：子代理会话取父会话的 id 与 cwd", () => {
+    const { pickWorkspace } = loadInternals();
+    expect(
+      pickWorkspace({
+        current: "c1",
+        byId: {
+          p1: { cwd: "D:\\work", displayTitle: "父" },
+          c1: { origin: "subagent", parentId: "p1", cwd: "D:\\work", displayTitle: "子" },
+        },
+      }),
+    ).toEqual({ sessionId: "p1", cwd: "D:\\work", title: "子" });
+    // 没有 cwd 的会话不配当信号——宁可让第三方窗格停在默认根
+    expect(pickWorkspace({ current: "s1", byId: { s1: {} } })).toBeNull();
+    expect(pickWorkspace({ current: null, byId: {} })).toBeNull();
+  });
+});
+
+describe("内容层的孩子只增不动", () => {
+  // 这是整个 stage 最容易被写坏的一条：React 按 key 复用节点，但 key 的顺序变了它会
+  // insertBefore 把 DOM 节点搬位置——而搬动一个 iframe 的 DOM 位置等于让它整个重新加载。
+  it("新标签追加在末尾，关掉的就地删除，活着的一个都不换位置", () => {
+    const { orderTabs } = loadInternals();
+    expect(orderTabs([], ["t1", "t2"])).toEqual(["t1", "t2"]);
+    // 布局树里 t3 排到了最前面（往左边拆分），内容层里它仍然追加在末尾
+    expect(orderTabs(["t1", "t2"], ["t3", "t1", "t2"])).toEqual(["t1", "t2", "t3"]);
+    // 中间那个关掉：剩下两个相对次序不变，React 只做一次删除、不做移动
+    expect(orderTabs(["t1", "t2", "t3"], ["t1", "t3"])).toEqual(["t1", "t3"]);
+    // 全关光
+    expect(orderTabs(["t1"], [])).toEqual([]);
+  });
+});
+
+describe("组件形态窗格清单的镜子", () => {
+  it("服务没到场时是空清单，谁读都不炸", () => {
+    const { createViewHub } = loadInternals();
+    const hub = createViewHub();
+    expect(hub.list()).toEqual([]);
+  });
+
+  it("服务到场后转发它的变更，detach 之后退回空清单", () => {
+    const { createViewHub } = loadInternals();
+    const hub = createViewHub();
+    const listeners: (() => void)[] = [];
+    const views: unknown[] = [{ id: "star" }];
+    let hits = 0;
+    hub.subscribe(() => {
+      hits += 1;
+    });
+    const detach = hub.attach({
+      list: () => views,
+      subscribe: (fn: () => void) => {
+        listeners.push(fn);
+        return (): void => {};
+      },
+    });
+    expect(hits).toBe(1); // attach 本身就是一次变更
+    expect(hub.list()).toEqual(views);
+    listeners[0]?.();
+    expect(hits).toBe(2);
+    detach();
+    expect(hub.list()).toEqual([]);
+  });
+
+  it("服务面漂移（list 抛错）当成空清单，不该把整个 stage 带崩", () => {
+    const { createViewHub } = loadInternals();
+    const hub = createViewHub();
+    hub.attach({
+      list: () => {
+        throw new Error("跨包手抄的服务面漂移了");
+      },
+      subscribe: () => (): void => {},
+    });
+    expect(hub.list()).toEqual([]);
+  });
+});
+
+describe("普通界面的第三方业务页签", () => {
+  /**
+   * 跑一遍裸页面那条分支，把注册进 `conversation.view` 的那几项掏出来。
+   *
+   * @param views `paneViews` 此刻的清单
+   * @param srcKinds `/panes/kinds` 那份（这里直接喂，不走 HTTP）
+   */
+  function applyBare(views: unknown[]): {
+    entries: { spec: Record<string, unknown>; render: (props: unknown) => unknown }[];
+    pushViews: (next: unknown[]) => void;
+  } {
+    const registered = loadBundle("");
+    const hostRequire = (name: string): unknown => {
+      if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
+      return {
+        createElement: (type: unknown, props: unknown) => ({ type, props }),
+        useState: (initial: unknown) => [initial, (): void => {}],
+        useEffect: (): void => {},
+      };
+    };
+    const exports = registered?.factory(hostRequire) ?? {};
+    const entries: { spec: Record<string, unknown>; render: (props: unknown) => unknown }[] = [];
+    const listeners: (() => void)[] = [];
+    const box = { views };
+    const ctx = {
+      slots: {
+        inject: (_name: string, factory: () => unknown): void => {
+          factory();
+        },
+        register: (
+          spec: Record<string, unknown>,
+          render: (props: unknown) => unknown,
+        ): (() => void) => {
+          entries.push({ spec, render });
+          return (): void => {
+            const at = entries.findIndex((one) => one.spec === spec);
+            if (at >= 0) entries.splice(at, 1);
+          };
+        },
+      },
+      inject: (deps: string[], callback: (scoped: unknown) => void): void => {
+        if (!deps.includes("paneViews")) return;
+        callback({
+          effect: (factory: () => unknown): void => {
+            factory();
+          },
+          paneViews: {
+            list: () => box.views,
+            subscribe: (fn: () => void) => {
+              listeners.push(fn);
+              return (): void => {};
+            },
+          },
+        });
+      },
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
+        open: (): void => {},
+      },
+      layout: { openDetails: (): void => {} },
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
+    };
+    (exports["apply"] as (c: unknown) => void)(ctx);
+    return {
+      entries,
+      pushViews: (next: unknown[]): void => {
+        box.views = next;
+        for (const fn of listeners) fn();
+      },
+    };
+  }
+
+  const StarPane = (): null => null;
+
+  it("有组件就渲染组件，不套 iframe", () => {
+    const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }]);
+    const star = bare.entries.find((one) => one.spec["id"] === "god-pane:star");
+    expect(star).toBeDefined();
+    const rendered = star?.render({ sessionId: "s1" }) as { type: unknown; props: Record<string, unknown> };
+    expect(rendered.type).toBe(StarPane);
+    expect(rendered.props["title"]).toBe("星轨");
+  });
+
+  it("晚到的组件形态也要出现——不必刷新页面", () => {
+    const bare = applyBare([]);
+    expect(bare.entries.some((one) => one.spec["id"] === "god-pane:star")).toBe(false);
+    bare.pushViews([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }]);
+    expect(bare.entries.some((one) => one.spec["id"] === "god-pane:star")).toBe(true);
+  });
+
+  it("重建时整批换掉，不会把同一个窗格挂成两个页签", () => {
+    const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }]);
+    bare.pushViews([{ id: "star", label: "星轨改了名", icon: "🪐", component: StarPane }]);
+    const stars = bare.entries.filter((one) => one.spec["id"] === "god-pane:star");
+    expect(stars.length).toBe(1);
+    const label = stars[0]?.spec["label"] as (() => string) | undefined;
+    expect(label?.()).toBe("星轨改了名");
   });
 });

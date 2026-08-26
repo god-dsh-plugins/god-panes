@@ -11,6 +11,10 @@
  * 注进每个前端的浏览器 runtime，认 `?pane=<id>` 把整界面裁成一块。Node 这半只报清单，
  * 告诉工作台有这么几种、各自的地址长什么样。
  *
+ * **v2 之后 client.js 还多了一件事：工作台本体。** `?pane=workbench` 接管宿主的
+ * `conversation` 座，整个中间列变成工作台的 stage——那不是一种窗格，所以**不在这张清单
+ * 里**（进了清单就意味着可以把工作台拖进工作台自己的一格里）。
+ *
  * **跟 base 同仓，但刻意不同包。** 宿主界面的形状全吃在这里——那 24 条 DOM 与 CSS
  * 变量契约一条不落住在 client.js，DSH 前端改个类名它就断，而且多半是静默地断。分包
  * 换来三件事：
@@ -42,7 +46,6 @@ interface PanesHost {
       label: string;
       icon: string;
       src: string;
-      slot?: "side";
       description?: string;
       group?: "native" | "third";
     }): () => void;
@@ -64,8 +67,9 @@ const KINDS = [
   { id: "trajectory", label: "轨迹", icon: "📊", group: "native" as const, description: "探索轨迹视图" },
   { id: "composer", label: "输入框", icon: "✎", group: "native" as const, description: "只要输入框，专注起草" },
   { id: "details", label: "工具详情", icon: "🔧", group: "native" as const, description: "工具调用与详情面板" },
-  // 左栏那一格。标了 slot 外壳才知道它能当左栏——外壳不认识 "sidebar" 这个 id
-  { id: "sidebar", label: "会话列表", icon: "🗂", group: "native" as const, slot: "side" as const, description: "会话列表与切换" },
+  // 「会话列表」那一种在 v2 删了：v1 的外壳是门外的静态页，左栏只能塞一个装着原生侧栏的
+  // iframe（于是要一整套传声筒：折叠状态、模态铺满、当前会话上报）。v2 的 stage 就长在
+  // AppFrame 的中间列里，左边**就是**原生侧栏本体——那一格连同它的 slot: "side" 一起退役。
   { id: "full", label: "完整界面", icon: "🖥", group: "native" as const, description: "完整 DSH 界面" },
   // 升级 DSH 之后开一格看看：这一格吃了宿主界面哪些形状，逐条当场验一遍
   { id: "contract", label: "契约自检", icon: "🩺", group: "native" as const, description: "升级后自检宿主契约" },
