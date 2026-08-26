@@ -115,6 +115,7 @@ window.__ModuleLoader__.load({
       { key: "会话页头", selector: 'div[class*="_centerCol"] header[class*="_header"]', purpose: "内容格要收掉它（格子自己的标题栏已经写了类型）。注意是 header 标签不是 div" },
       { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容" },
       { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管" },
+      { key: "侧栏那道缝", selector: '[data-side="sidebar"]', purpose: "工作台把自己那套分割线视觉画在它身上（宿主只给了一条 8px 的透明热区，没有任何视觉）。吃的是宿主一条未公开的 data 属性，得有探针。侧栏收起成轨时它整个不渲染", stateful: true },
       { key: "侧栏底部按钮排", selector: 'div[class*="_footerActions"]', purpose: "模式切换钮塞在这儿，且要把它从 row 覆盖成 column" },
       { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏收起成轨时模式切换钮要跟着收成纯图标，判据只能是这个类", stateful: true },
       { key: "编辑器座", selector: "[data-composer-seat]", purpose: "内容格收掉它；输入框格把它拉伸成满格" },
@@ -1235,8 +1236,13 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     const DIVIDER = 6;
     /** 落点判定：离边多近算「往这边分割」，中间区域算「加为标签」 */
     const EDGE = 0.25;
-    /** 格子标题栏高度（px） */
-    const HEADER_H = 28;
+    /**
+     * 格子标签栏高度（px）。
+     *
+     * 32 是照 VS Code 那排页签定的：标签本体 26px（`margin: 3px 2px`）加上下各 3px 的
+     * 呼吸。再矮标签就贴住内容了，再高整块横条会开始抢眼——而它只是个索引。
+     */
+    const HEADER_H = 32;
     /** 布局算法模块的地址。它住 panes 包，跟本包只有 HTTP 相遇 */
     const LAYOUT_MODULE_URL = "/panes/layout.js";
 
@@ -1526,18 +1532,21 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
-     * 算出格子内容层该摆的位置：整格减掉 1px 边框与标题栏。
+     * 算出格子内容层该摆的位置：整格减掉标签栏。
+     *
+     * **不再留边框那 1px。** 格子在 VS Code 风格里没有外框（格与格之间只剩分割线那根
+     * 1px 线），这里再让一像素就会在内容右下角各露一条底色缝——内容层的孩子是按 stage
+     * 坐标绝对定位的，跟格子那个 div 各画各的，对不上就是看得见的缝。
      *
      * @param {{x: number, y: number, w: number, h: number}} box 整格的矩形
      * @returns {{left: number, top: number, width: number, height: number}} 内容区
      */
     function bodyRect(box) {
-      const top = HEADER_H + 1;
       return {
-        left: box.x + 1,
-        top: box.y + top,
-        width: Math.max(0, box.w - 2),
-        height: Math.max(0, box.h - top - 1),
+        left: box.x,
+        top: box.y + HEADER_H,
+        width: Math.max(0, box.w),
+        height: Math.max(0, box.h - HEADER_H),
       };
     }
 
@@ -1637,86 +1646,109 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
-     * 工作台自己那套样式。
+     * 工作台自己那套样式：一层 `--pw-*` token，外加一副类 VS Code 的皮。
      *
-     * 颜色一律走宿主的 `--dsw-alias-*` token——工作台跟宿主长在同一棵树上，用一份 token
-     * 才能保证明暗主题切换时整页一致；v1 那份自己维护的 `theme.css` 只留给门外的静态页
-     * 窗格。每个值都给了兜底色，万一 token 集合改名不至于整块透明。
+     * **普通界面一根毛都不动。** 这个函数只有 `installWorkbench` 调，而它只在
+     * `?pane=workbench` 那条分支上跑——包括下面那条吃宿主 `[data-side="sidebar"]` 的
+     * 规则，裸页面上永远不会注入。
+     *
+     * 值一律映射宿主的 `--dsw-alias-*`（工作台跟宿主长在同一棵树上，用一份 token 才能
+     * 保证明暗主题切换时整页一致），每个都带兜底色，万一 token 集合改名不至于整块透明。
+     * 中间隔一层自己的 `--pw-*` 是为了**改一处就改全部**：VS Code 那种「整片同一个底、
+     * 只用一根 1px 线分开」的观感靠的是同一个颜色被反复用到，散在二十几处字面量里对不齐。
+     *
+     * > **`--dsw-alias-brand-primary` 一处都不许再用。** 暗色主题下它是 `#f9fafb` 纯白
+     * > ——拿它画分割线与落点提示，一拖拽整条缝就白得刺眼，那正是这次返工的起点。宿主
+     * > 自己页签下划线用的是 `state-business-primary`（`#679efe` 那个蓝），我们跟它同源。
+     * > 落点提示则连蓝都不该用：VS Code 的 `dropBackground` 是中性灰半透明，强调色会让
+     * > 「往这儿放」看起来像「这一格被选中了」。
      */
     function injectWorkbenchStyle() {
       const style = document.createElement("style");
       style.textContent = `
-.pw-stage { position: absolute; inset: 0; overflow: hidden; }
+/* ── 一层自己的 token ──────────────────────────────────────────────────────
+   落在 .pw-stage 上，外加三处飞在 stage 外面的浮层（幽灵与两种弹窗都是 stage 的兄弟
+   或干脆被 Modal 传送到 body，够不着 stage 上的变量）与宿主那条侧栏拖拽把手。 */
+.pw-stage,
+.pw-ghost,
+.pw-pick,
+.pw-fallback-modal,
+[data-side="sidebar"] {
+  --pw-bg: var(--dsw-alias-bg-base, #151517);
+  --pw-line: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.06));
+  --pw-accent: var(--dsw-alias-state-business-primary, #679efe);
+  --pw-text: var(--dsw-alias-label-primary, #f9fafb);
+  --pw-text-dim: var(--dsw-alias-label-tertiary, #adb2b8);
+  --pw-tab-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
+  --pw-tab-active: var(--dsw-alias-interactive-bg-active, rgba(255, 255, 255, 0.14));
+  --pw-drop: color-mix(in srgb, var(--dsw-alias-label-primary, #f9fafb) 12%, transparent);
+  --pw-float-bg: var(--dsw-alias-bg-layer-2, #2c2c2e);
+  --pw-float-line: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));
+  --pw-mask: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.4));
+}
+.pw-stage { position: absolute; inset: 0; overflow: hidden; background: var(--pw-bg); }
 .pw-note {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  padding: 24px; text-align: center; font-size: 13px;
-  color: var(--dsw-alias-label-tertiary, #8a8a8a);
+  padding: 24px; text-align: center; font-size: 13px; color: var(--pw-text-dim);
 }
-/* 空态：一句话 + 一颗按钮，居中。右上角那枚「＋」跟格子标题栏里那枚同一个位置感 */
+/* 空态：一句话 + 一颗按钮，居中。右上角那枚「＋」跟格子标签栏里那枚同一个位置感 */
 .pw-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 12px; padding: 24px;
   text-align: center;
 }
-.pw-empty-text { font-size: 13px; color: var(--dsw-alias-label-tertiary, #8a8a8a); }
+.pw-empty-text { font-size: 13px; color: var(--pw-text-dim); }
 .pw-empty-btn { flex: none; }
 .pw-stage-add {
   position: absolute; top: 6px; right: 8px; z-index: 10;
   width: 26px; height: 26px; display: grid; place-items: center; cursor: pointer;
-  color: var(--dsw-alias-label-secondary, #b0b0b0);
-  background: transparent; border: 0; border-radius: 6px;
+  color: var(--pw-text-dim); background: transparent; border: 0; border-radius: 6px;
 }
-.pw-stage-add:hover {
-  color: var(--dsw-alias-label-primary, #e6e6e6);
-  background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
-}
+.pw-stage-add:hover { color: var(--pw-text); background: var(--pw-tab-hover); }
+/* 格子：**没有外框、没有圆角**。格与格之间只剩分割线那一根 1px 线——舞台底与格子底
+   是同一个 --pw-bg，中间 6px 热区里露出来的也是它，缝本身看不出来 */
 .pw-pane {
   position: absolute; display: flex; flex-direction: column; overflow: hidden;
-  background: var(--dsw-alias-bg-base, #141414);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
-  border-radius: 8px;
+  background: var(--pw-bg);
 }
+/* 标签栏跟内容同一个底、**没有底线**。一条比内容亮一档的横条会把每个格子框成一张
+   「卡片」，那正是不要的那种感觉：并排的格子该像同一块画布上切开的几片 */
 .pw-head {
   flex: none; height: ${HEADER_H}px; display: flex; align-items: stretch;
-  background: var(--dsw-alias-bg-layer-1, #1b1b1b);
-  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+  background: var(--pw-bg);
 }
-.pw-tabs { flex: 1; min-width: 0; display: flex; align-items: stretch; overflow: hidden; }
+.pw-tabs { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+/* 标签之间**没有竖线**：靠圆角浅块区分选中，靠间距区分彼此 */
 .pw-tab {
-  display: flex; align-items: center; gap: 5px; max-width: 220px;
-  padding: 0 6px 0 9px; cursor: grab; user-select: none;
-  font-size: 12px; color: var(--dsw-alias-label-tertiary, #8a8a8a);
-  border-right: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+  display: flex; align-items: center; gap: 6px; max-width: 260px; height: 26px;
+  margin: 3px 2px; padding: 0 8px; border-radius: 6px;
+  cursor: grab; user-select: none; font-size: 13px; color: var(--pw-text-dim);
 }
+.pw-tab:hover { background: var(--pw-tab-hover); }
 .pw-tab:active { cursor: grabbing; }
-.pw-tab.is-active {
-  color: var(--dsw-alias-label-primary, #e6e6e6);
-  background: var(--dsw-alias-bg-base, #141414);
-  box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary, #4a8fe0);
-}
+/* 选中 = 圆角浅块，**不画下划线** */
+.pw-tab.is-active { color: var(--pw-text); background: var(--pw-tab-active); }
+.pw-tab-icon { flex: none; font-size: 13px; line-height: 1; }
 .pw-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 副标题：这一格连在哪个会话上。以前这句话挤在标签栏右端一处、几个标签共用一份，
+   看不出说的是谁；现在每个标签各带各的 */
+.pw-tab-sub {
+  flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 11px; color: var(--pw-text-dim);
+}
 .pw-tab-close {
-  width: 15px; height: 15px; display: grid; place-items: center; flex: none;
+  width: 16px; height: 16px; display: grid; place-items: center; flex: none;
   padding: 0; cursor: pointer; opacity: 0; font-size: 12px; line-height: 1;
-  color: inherit; background: transparent; border: none; border-radius: 3px;
+  color: inherit; background: transparent; border: none; border-radius: 4px;
 }
 .pw-tab:hover .pw-tab-close, .pw-tab.is-active .pw-tab-close { opacity: 0.7; }
-.pw-tab-close:hover {
-  opacity: 1; background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
-}
-.pw-session {
-  flex: none; display: flex; align-items: center; padding: 0 8px;
-  font-size: 11.5px; white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary, #8a8a8a);
-}
+.pw-tab-close:hover { opacity: 1; background: var(--pw-tab-hover); }
 .pw-add {
-  flex: none; width: 26px; display: grid; place-items: center; cursor: pointer;
-  color: var(--dsw-alias-label-secondary, #b0b0b0); background: transparent; border: 0;
+  flex: none; width: 26px; height: 26px; margin: 3px 4px 3px 2px;
+  display: grid; place-items: center; cursor: pointer; border-radius: 6px;
+  color: var(--pw-text-dim); background: transparent; border: 0;
 }
-.pw-add:hover {
-  color: var(--dsw-alias-label-primary, #e6e6e6);
-  background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
-}
+.pw-add:hover { color: var(--pw-text); background: var(--pw-tab-hover); }
 /* 内容层：全部 iframe 与组件容器的**唯一**父节点。谁都不换父、key 只增不动——
    搬动一个 iframe 的 DOM 位置等于让它整个重新加载，见 orderTabs 那段注释 */
 .pw-layer { position: absolute; inset: 0; pointer-events: none; }
@@ -1726,62 +1758,99 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 .pw-missing {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   padding: 16px; text-align: center; font-size: 12px;
-  color: var(--dsw-alias-label-tertiary, #8a8a8a);
-  background: var(--dsw-alias-bg-base, #141414);
+  color: var(--pw-text-dim); background: var(--pw-bg);
 }
 /* 拖拽时盖住内容层，否则指针事件被 iframe 吞掉、拖到一半就断线 */
 .pw-shield { position: absolute; inset: 0; z-index: 5; }
+/* ── 分割线 ────────────────────────────────────────────────────────────────
+   元素本身是 ${DIVIDER}px 的**透明**热区（宽度跟布局计算共用 DIVIDER 那个常量），视觉
+   那根线由 ::before 画。老写法是 hover 时把整个 6px 热区刷成实心强调色——那是一根粗
+   棒子，不是一道缝。 */
 .pw-divider { position: absolute; z-index: 6; background: transparent; }
 .pw-divider.is-row { cursor: col-resize; }
 .pw-divider.is-col { cursor: row-resize; }
-.pw-divider:hover { background: var(--dsw-alias-brand-primary, #4a8fe0); }
+.pw-divider::before {
+  content: ""; position: absolute; background: var(--pw-line);
+  transition: background-color 90ms linear, width 90ms linear, height 90ms linear;
+}
+.pw-divider.is-row::before { top: 0; bottom: 0; left: 50%; width: 1px; transform: translateX(-50%); }
+.pw-divider.is-col::before { left: 0; right: 0; top: 50%; height: 1px; transform: translateY(-50%); }
+/* 300ms 延迟：鼠标从格子这头划到那头会扫过好几条缝，不压一下就一路闪蓝。
+   延迟只加在 hover 这一侧——移开时立刻退回去，那是「我没在这儿」的即时反馈 */
+.pw-divider:hover::before { background: var(--pw-accent); transition-delay: 300ms; }
+.pw-divider.is-row:hover::before { width: 2px; }
+.pw-divider.is-col:hover::before { height: 2px; }
+/* 拖动中常亮，且没有那 300ms——手已经按下去了，还等就是迟钝 */
+.pw-divider.is-dragging::before { background: var(--pw-accent); transition-delay: 0ms; }
+.pw-divider.is-row.is-dragging::before { width: 2px; }
+.pw-divider.is-col.is-dragging::before { height: 2px; }
+/* ── 侧栏跟舞台之间那道缝 ──────────────────────────────────────────────────
+   宿主 AppFrame 在侧栏边上本来就渲染着一条**没有任何视觉**的 8px 拖拽热区
+   （div[data-side="sidebar"]，行内 left = 侧栏宽 px，加 margin-left: -4px，
+   拖动中带 data-dragging="true"）。工作台把自己那套分割线视觉画到它身上，于是页面
+   里所有的缝——格与格之间的、侧栏与舞台之间的——是同一种东西。
+
+   **只认 data-side 属性、不碰哈希类名**：那个类名每次构建都变。侧栏那根 border-right
+   落在热区内部第 3~4px（热区左沿 = 侧栏宽 - 4，边线 = 侧栏宽 - 1），所以我们这根就画
+   在 left: 3px 上，正压着它，不会出现双线。 */
+[data-side="sidebar"]::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px;
+  background: var(--pw-line);
+  transition: background-color 90ms linear, width 90ms linear;
+}
+[data-side="sidebar"]:hover::before {
+  background: var(--pw-accent); width: 2px; transition-delay: 300ms;
+}
+[data-side="sidebar"][data-dragging="true"]::before {
+  background: var(--pw-accent); width: 2px; transition-delay: 0ms;
+}
+/* 落点提示：中性灰半透明色块，没有边框也没有圆角（VS Code 的 dropBackground 就是灰的）。
+   用强调色画会让「往这儿放」看起来像「这一格被选中了」 */
 .pw-hint {
-  position: absolute; z-index: 20; pointer-events: none; border-radius: 6px;
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4a8fe0) 22%, transparent);
-  border: 1px solid var(--dsw-alias-brand-primary, #4a8fe0);
+  position: absolute; z-index: 20; pointer-events: none;
+  border: 0; border-radius: 0; background: var(--pw-drop);
 }
+/* 幽灵：长得**就是那个标签**（图标 + 名字 + 副标题，同 .pw-tab 的排版），半透明浮着。
+   不描强调色边——它是被举起来的那个东西，不是一个提示 */
 .pw-ghost {
-  position: fixed; z-index: 40; pointer-events: none;
-  padding: 4px 10px; font-size: 12px; border-radius: 6px;
-  color: var(--dsw-alias-label-primary, #e6e6e6);
-  background: var(--dsw-alias-bg-layer-2, #232323);
-  border: 1px solid var(--dsw-alias-brand-primary, #4a8fe0);
+  position: fixed; z-index: 40; pointer-events: none; opacity: 0.6;
+  display: flex; align-items: center; gap: 6px; height: 26px;
+  padding: 0 8px; border-radius: 6px; font-size: 13px;
+  color: var(--pw-text); background: var(--pw-float-bg);
+  border: 1px solid var(--pw-float-line);
 }
+.pw-ghost-hint { flex: none; font-size: 11px; color: var(--pw-text-dim); }
 .pw-pick { display: flex; flex-direction: column; gap: 2px; }
 .pw-pick-group {
-  padding: 10px 4px 4px; font-size: 11px; letter-spacing: 0.2px;
-  color: var(--dsw-alias-label-tertiary, #8a8a8a);
+  padding: 10px 4px 4px; font-size: 11px; letter-spacing: 0.2px; color: var(--pw-text-dim);
 }
 .pw-pick-item {
   display: flex; align-items: center; gap: 10px; width: 100%;
   padding: 8px 10px; cursor: pointer; border: 0; border-radius: 8px;
   font: inherit; text-align: left; color: inherit; background: transparent;
 }
-.pw-pick-item:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08)); }
+.pw-pick-item:hover { background: var(--pw-tab-hover); }
 .pw-pick-icon { flex: none; width: 18px; font-size: 15px; text-align: center; }
 .pw-pick-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.pw-pick-label { font-size: 13px; color: var(--dsw-alias-label-primary, #e6e6e6); line-height: 1.2; }
-.pw-pick-desc { font-size: 11.5px; color: var(--dsw-alias-label-tertiary, #8a8a8a); line-height: 1.3; }
-.pw-pick-badge { flex: none; font-size: 11px; color: var(--dsw-alias-brand-primary, #4a8fe0); }
+.pw-pick-label { font-size: 13px; color: var(--pw-text); line-height: 1.2; }
+.pw-pick-desc { font-size: 11.5px; color: var(--pw-text-dim); line-height: 1.3; }
+.pw-pick-badge { flex: none; font-size: 11px; color: var(--pw-accent); }
 .pw-toast {
   position: absolute; right: 14px; bottom: 14px; z-index: 50;
   padding: 6px 12px; font-size: 12px; border-radius: 8px;
-  color: var(--dsw-alias-label-primary, #e6e6e6);
-  background: var(--dsw-alias-bg-layer-2, #232323);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+  color: var(--pw-text); background: var(--pw-float-bg);
+  border: 1px solid var(--pw-float-line);
 }
 .pw-fallback-modal {
   position: fixed; inset: 0; z-index: 1000; display: flex;
-  align-items: center; justify-content: center;
-  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.4));
+  align-items: center; justify-content: center; background: var(--pw-mask);
 }
 .pw-fallback-card {
   width: min(440px, calc(100vw - 40px)); max-height: min(72vh, 540px);
   display: flex; flex-direction: column; overflow: auto; padding: 14px 16px 16px;
   border-radius: 12px;
-  color: var(--dsw-alias-label-primary, #e6e6e6);
-  background: var(--dsw-alias-bg-layer-1, #1b1b1b);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.1));
+  color: var(--pw-text); background: var(--pw-float-bg);
+  border: 1px solid var(--pw-float-line);
 }
 `;
       document.head.appendChild(style);
@@ -1946,6 +2015,45 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           },
         },
         h("div", { className: "pw-fallback-card", role: "dialog", "aria-modal": "true", "aria-label": "打开其他服务" }, body),
+      );
+    }
+
+    /**
+     * 标签栏里的一枚标签：图标 + 名字 + **灰色副标题**。
+     *
+     * 副标题就是「这一格连在哪个会话上」那句话（`board.get(tab.id)`）。以前它挤在标签栏
+     * 右端一处、整格几个标签共用一份——那时它说的其实只是**当前选中那一格**的会话，旁边
+     * 几个标签连在哪儿一个字都看不出来。现在每个标签各取各的；没有就整个 span 不渲染，
+     * 渲染一个空的会白占一段 gap。
+     *
+     * 抽成组件不只是为了短：整个 `Workbench` 要有布局算法在场才画得出标签，而这一小块是
+     * 纯函数，门禁直接调它就能验副标题在不在。
+     *
+     * @param {any} props 一枚标签的全部取值与两个回调
+     */
+    function PaneTab(props) {
+      const subtitle = typeof props.subtitle === "string" ? props.subtitle : "";
+      return h(
+        "div",
+        {
+          className: `pw-tab${props.active === true ? " is-active" : ""}`,
+          onMouseDown: props.onMouseDown,
+        },
+        h("span", { className: "pw-tab-icon" }, props.icon),
+        h("span", { className: "pw-tab-label" }, props.label),
+        subtitle === "" ? null : h("span", { className: "pw-tab-sub" }, subtitle),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "pw-tab-close",
+            title: "关掉这个标签",
+            // 按下就吞掉：不吞的话这一下会被外面那层当成「开始拖这个标签」
+            onMouseDown: (event) => event.stopPropagation(),
+            onClick: props.onClose,
+          },
+          "×",
+        ),
       );
     }
 
@@ -2246,7 +2354,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           if (el === null || el === undefined) return;
           const box = el.getBoundingClientRect();
           const horizontal = spec.dir === "row";
-          setDrag({ resizing: true, x: event.clientX, y: event.clientY, spot: null });
+          // dividerId 记的是这一条归哪个 split 节点管——渲染时靠它给对应那条挂 is-dragging
+          setDrag({ resizing: true, dividerId: spec.node.id, x: event.clientX, y: event.clientY, spot: null });
           const onMove = (moveEvent) => {
             const pointer = horizontal ? moveEvent.clientX - box.left : moveEvent.clientY - box.top;
             const start = horizontal ? spec.own.x : spec.own.y;
@@ -2390,38 +2499,26 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                   { className: "pw-tabs" },
                   node.tabs.map((tab) => {
                     const entry = kindOf(tab.kind);
-                    return h(
-                      "div",
-                      {
-                        key: tab.id,
-                        className: `pw-tab${node.active === tab.id ? " is-active" : ""}`,
-                        onMouseDown: (event) => beginDrag(event, node, tab),
+                    return h(PaneTab, {
+                      key: tab.id,
+                      icon: entry?.icon ?? "❓",
+                      label: entry?.label ?? tab.kind,
+                      // 每个标签各取各的会话名，不再是整格共用右端那一句
+                      subtitle: board.get(tab.id),
+                      active: node.active === tab.id,
+                      onMouseDown: (event) => beginDrag(event, node, tab),
+                      onClose: (event) => {
+                        event.stopPropagation();
+                        if (treeRef.current === null || layoutApi === null) return;
+                        layoutApi.removeTab(treeRef.current, node.id, tab.id);
+                        // 这个标签从此不存在了，标题与它那个投递口一起清掉
+                        board.drop(tab.id);
+                        save();
+                        rerender();
                       },
-                      h("span", null, entry?.icon ?? "❓"),
-                      h("span", { className: "pw-tab-label" }, entry?.label ?? tab.kind),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "pw-tab-close",
-                          title: "关掉这个标签",
-                          onMouseDown: (event) => event.stopPropagation(),
-                          onClick: (event) => {
-                            event.stopPropagation();
-                            if (treeRef.current === null || layoutApi === null) return;
-                            layoutApi.removeTab(treeRef.current, node.id, tab.id);
-                            // 这个标签从此不存在了，标题与它那个投递口一起清掉
-                            board.drop(tab.id);
-                            save();
-                            rerender();
-                          },
-                        },
-                        "×",
-                      ),
-                    );
+                    });
                   }),
                 ),
-                h("div", { className: "pw-session" }, board.get(node.active)),
                 // 「＋」就摆在标签栏右端：离要放窗格的地方最近，也不必再绕一趟 postMessage
                 h(
                   "button",
@@ -2475,10 +2572,14 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           ),
           // 拖拽时盖住内容层，否则指针事件被 iframe 吞掉、拖到一半就断线
           dragging ? h("div", { className: "pw-shield" }) : null,
+          // 拖动中的那一条常亮。判据用 split 节点的 id 而不是 spec 对象本身——dividers
+          // 每次渲染都是新算出来的一批，对象引用对不上
           dividers.map((spec, index) =>
             h("div", {
               key: `d${index}`,
-              className: `pw-divider is-${spec.dir}`,
+              className: `pw-divider is-${spec.dir}${
+                drag !== null && drag.dividerId === spec.node.id ? " is-dragging" : ""
+              }`,
               style: { left: spec.rect.x, top: spec.rect.y, width: spec.rect.w, height: spec.rect.h },
               onMouseDown: (event) => beginResize(event, spec),
             }),
@@ -2486,19 +2587,27 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           hint === null ? null : h("div", { className: "pw-hint", style: hintStyle(hint) }),
           toast === null ? null : h("div", { className: "pw-toast" }, toast),
         ),
+        // 幽灵长得就是被举起来的那个标签：图标 + 名字 + 副标题，同 .pw-tab 的排版
         drag === null || drag.resizing === true
           ? null
           : h(
               "div",
               { className: "pw-ghost", style: { left: drag.x + 12, top: drag.y + 12 } },
-              kindOf(drag.kind)?.label ?? drag.kind,
+              h("span", { className: "pw-tab-icon" }, kindOf(drag.kind)?.icon ?? "❓"),
+              h("span", { className: "pw-tab-label" }, kindOf(drag.kind)?.label ?? drag.kind),
+              board.get(drag.tabId) === ""
+                ? null
+                : h("span", { className: "pw-tab-sub" }, board.get(drag.tabId)),
             ),
+        // 放置模式那枚同款，只是还没有标签、也就没有副标题，换成那句怎么落定的话
         placing === null
           ? null
           : h(
               "div",
               { className: "pw-ghost", style: { left: (placing.x ?? 0) + 14, top: (placing.y ?? 0) + 14 } },
-              `${kindOf(placing.kind)?.label ?? placing.kind} —— 点一下放这儿，Esc 取消`,
+              h("span", { className: "pw-tab-icon" }, kindOf(placing.kind)?.icon ?? "❓"),
+              h("span", { className: "pw-tab-label" }, kindOf(placing.kind)?.label ?? placing.kind),
+              h("span", { className: "pw-ghost-hint" }, "点一下放这儿，Esc 取消"),
             ),
         h(KindPicker, {
           open: picking,
@@ -2712,6 +2821,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       // 一个格子里画什么全在这一个组件里判（三类内容各走各的），而它**没有 hook**——
       // 门禁可以当普通函数直接调，验「组件形态拿到的 props 是不是那几样」
       PaneContent,
+      // 同理：一枚标签也没有 hook，门禁直接调它验副标题渲不渲染
+      PaneTab,
     };
 
     return module.exports;

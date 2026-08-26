@@ -98,6 +98,11 @@ interface WorkbenchInternals {
     get: (tabId: string) => string;
     drop: (tabId: string) => void;
   };
+  PaneTab: (props: Record<string, unknown>) => {
+    type: unknown;
+    props: Record<string, unknown>;
+    children: unknown[];
+  };
   paneSrc: (src: string, instanceKey: string) => string;
   readLayout: (layoutApi: unknown) => { seed: number; tree: Record<string, unknown> } | null;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
@@ -815,43 +820,60 @@ describe("client bundle", () => {
 
 // ══ 工作台 ═══════════════════════════════════════════════════════════════════
 
-describe("?pane=workbench 接管 conversation 座", () => {
-  /**
-   * 跑一遍工作台那条分支，把 `ctx.slots` 上发生的事全记下来。
-   *
-   * @returns 注册的 spec 与经过的 slots.inject
-   */
-  function applyWorkbench(): { injected: unknown[]; specs: Record<string, unknown>[] } {
-    const registered = loadBundle("?pane=workbench");
-    const exports = registered?.factory(fakeHostRequire) ?? {};
-    const injected: unknown[] = [];
-    const specs: Record<string, unknown>[] = [];
-    const ctx = {
-      slots: {
-        inject: (name: string, factory: () => unknown): void => {
-          injected.push(name);
-          factory();
-        },
-        register: (spec: Record<string, unknown>): (() => void) => {
-          specs.push(spec);
-          return (): void => {};
+/**
+ * 跑一遍工作台那条分支，把 `ctx.slots` 上发生的事、以及注入 `document.head` 的那份样式表
+ * 全记下来。
+ *
+ * @returns 注册的 spec、经过的 slots.inject、注入的样式文本
+ */
+function applyWorkbench(): {
+  injected: unknown[];
+  specs: Record<string, unknown>[];
+  css: string;
+} {
+  const styles: { textContent?: string }[] = [];
+  const registered = loadBundle(
+    "?pane=workbench",
+    false,
+    {},
+    {
+      head: {
+        appendChild(el: { textContent?: string }): void {
+          styles.push(el);
         },
       },
-      inject: (): void => {},
-      sessions: {
-        list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
-        open: (): void => {},
-        openSubagent: (): void => {},
-      },
-      layout: { openDetails: (): void => {} },
-      effect: (factory: () => unknown): void => {
+    },
+  );
+  const exports = registered?.factory(fakeHostRequire) ?? {};
+  const injected: unknown[] = [];
+  const specs: Record<string, unknown>[] = [];
+  const ctx = {
+    slots: {
+      inject: (name: string, factory: () => unknown): void => {
+        injected.push(name);
         factory();
       },
-    };
-    (exports["apply"] as (c: unknown) => void)(ctx);
-    return { injected, specs };
-  }
+      register: (spec: Record<string, unknown>): (() => void) => {
+        specs.push(spec);
+        return (): void => {};
+      },
+    },
+    inject: (): void => {},
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
+      open: (): void => {},
+      openSubagent: (): void => {},
+    },
+    layout: { openDetails: (): void => {} },
+    effect: (factory: () => unknown): void => {
+      factory();
+    },
+  };
+  (exports["apply"] as (c: unknown) => void)(ctx);
+  return { injected, specs, css: styles.map((one) => one.textContent ?? "").join("\n") };
+}
 
+describe("?pane=workbench 接管 conversation 座", () => {
   it("经 slots.inject 注册进 conversation 座，priority 必须是 -1", () => {
     const { injected, specs } = applyWorkbench();
     // inject 那一层不能省：座位只在声明它的那条 entry 挂载期间存在，往没声明的座位
@@ -875,6 +897,133 @@ describe("?pane=workbench 接管 conversation 座", () => {
     const { specs } = applyWorkbench();
     const footer = specs.filter((one) => one["name"] === "sidebar.footer.action");
     expect(footer.map((one) => one["id"])).toEqual(["panes-mode"]);
+  });
+});
+
+describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
+  // 暗色主题下 --dsw-alias-brand-primary 是 #f9fafb 纯白。拿它画分割线与落点提示，一拖
+  // 拽整条缝就白得刺眼——这条钉的就是「别再手滑用回去」。强调色一律走
+  // state-business-primary（宿主自己页签下划线用的那个蓝）。
+  it("样式里一处 brand-primary 都不许有", () => {
+    const { css } = applyWorkbench();
+    expect(css).toContain(".pw-stage");
+    expect(css).not.toContain("brand-primary");
+    expect(css).toContain("--dsw-alias-state-business-primary");
+  });
+
+  it("颜色全走自己那层 --pw-*，老的右端标题板整块撤掉", () => {
+    const { css } = applyWorkbench();
+    expect(css).toContain("--pw-bg:");
+    expect(css).toContain("--pw-line:");
+    expect(css).toContain("--pw-accent:");
+    expect(css).toContain("--pw-drop:");
+    // 副标题搬进每个标签里之后，标签栏右端那块 .pw-session 就没有存在的理由了
+    expect(css).not.toContain("pw-session");
+    expect(css).toContain(".pw-tab-sub");
+  });
+
+  // 侧栏跟舞台之间那道缝吃的是宿主一条**未公开的 data 属性**：AppFrame 在侧栏边上渲染
+  // 一条没有任何视觉的 8px 拖拽热区，我们把自己那套分割线画上去。只认属性、不碰哈希
+  // 类名——那个类名每次构建都变。
+  it("侧栏那道缝的规则在场，且只认 data-side 属性", () => {
+    const { css } = applyWorkbench();
+    expect(css).toContain('[data-side="sidebar"]::before');
+    expect(css).toContain('[data-side="sidebar"][data-dragging="true"]::before');
+    // 这条规则只在工作台注入，普通界面零影响——裸页面那条分支根本不调
+    // injectWorkbenchStyle，所以拿裸页面再跑一遍，样式表里一个 .pw-* 都不该有
+    const styles: { textContent?: string }[] = [];
+    const bare = loadBundle("", false, {}, {
+      head: {
+        appendChild(el: { textContent?: string }): void {
+          styles.push(el);
+        },
+      },
+    });
+    const exports = bare?.factory(fakeHostRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)({
+      slots: {
+        inject: (_name: string, factory: () => unknown): void => {
+          factory();
+        },
+        register: (): (() => void) => (): void => {},
+      },
+      inject: (): void => {},
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
+        open: (): void => {},
+      },
+      layout: { openDetails: (): void => {} },
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
+    });
+    expect(styles.map((one) => one.textContent ?? "").join("\n")).not.toContain("data-side");
+  });
+
+  // 契约自检清单里得有它：吃了宿主一条未公开属性，就该有一根探针盯着它还在不在
+  it("契约自检的 DOM 清单里有 [data-side=\"sidebar\"] 这一条", () => {
+    const seen: string[] = [];
+    const registered = loadBundle("?pane=contract", true, {}, {
+      querySelectorAll: (selector: string): unknown[] => {
+        seen.push(selector);
+        return [];
+      },
+    });
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)({
+      slots: {
+        inject: (_name: string, factory: () => unknown): void => {
+          factory();
+        },
+        register: (): (() => void) => (): void => {},
+      },
+      inject: (): void => {},
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
+        open: (): void => {},
+        openSubagent: (): void => {},
+      },
+      layout: { openDetails: (): void => {} },
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
+    });
+    expect(seen).toContain('[data-side="sidebar"]');
+  });
+
+  // 副标题以前挤在标签栏右端一处、整格几个标签共用一份——那句话说的其实只是当前选中那
+  // 一格的会话。现在每个标签各取各的。
+  it("标签自己带副标题；没有就整个 span 不渲染，不白占一段 gap", () => {
+    const { PaneTab } = loadInternals(recordingHostRequire);
+    const withSub = PaneTab({
+      icon: "💬",
+      label: "对话",
+      subtitle: "对话 · 改工作台的皮",
+      active: true,
+      onMouseDown: (): void => {},
+      onClose: (): void => {},
+    });
+    expect(withSub.props["className"]).toBe("pw-tab is-active");
+    const subs = withSub.children.filter(
+      (one) => (one as { props?: Record<string, unknown> })?.props?.["className"] === "pw-tab-sub",
+    );
+    expect(subs.length).toBe(1);
+    expect((subs[0] as { children: unknown[] }).children).toEqual(["对话 · 改工作台的皮"]);
+
+    const without = PaneTab({
+      icon: "💬",
+      label: "对话",
+      subtitle: "",
+      active: false,
+      onMouseDown: (): void => {},
+      onClose: (): void => {},
+    });
+    expect(without.props["className"]).toBe("pw-tab");
+    expect(
+      without.children.filter(
+        (one) => (one as { props?: Record<string, unknown> })?.props?.["className"] === "pw-tab-sub",
+      ),
+    ).toEqual([]);
   });
 });
 
