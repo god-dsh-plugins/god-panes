@@ -474,4 +474,106 @@ describe("client bundle", () => {
     });
     expect(spy.opened).toEqual([]);
   });
+
+  // 上报当前会话挂的是 sessions.list.subscribe，那个列表任何一点动静都通知（标题变了、
+  // 某个会话在跑…）。不去重的话十几秒能发出二十几条一模一样的消息，外壳每条都要 POST
+  // 一次白名单再广播一轮。
+  it("会话列表格上报当前会话要去重：sessionId + cwd 没变就不再发", () => {
+    const wired = wiredWindow();
+    const registered = loadBundle("?pane=sidebar", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["s1"],
+      byId: { s1: { blank: false, cwd: "D:\\work", displayTitle: "甲" } },
+      current: "s1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    const current = (): Record<string, unknown>[] =>
+      wired.posted.filter((one) => one["type"] === "panes:current-session");
+    expect(current().length).toBe(1);
+
+    // 列表动了十次，值一个没变——一条都不该再发
+    for (let i = 0; i < 10; i += 1) spy.notify();
+    expect(current().length).toBe(1);
+
+    // 真换了会话才再发一条
+    spy.snapshot.value = {
+      ids: ["s1", "s2"],
+      byId: {
+        s1: { blank: false, cwd: "D:\\work", displayTitle: "甲" },
+        s2: { blank: false, cwd: "D:\\other", displayTitle: "乙" },
+      },
+      current: "s2",
+      phase: "ready",
+    };
+    spy.notify();
+    expect(current().length).toBe(2);
+    expect(current()[1]?.["cwd"]).toBe("D:\\other");
+  });
+
+  // 工作台侧栏那格点「＋」：弹窗归外壳画。本地再 setOpen(true) 就是在窄 iframe 里叠出
+  // 第二个模态，而且它恒为空（这条路不拉 /panes/kinds），遮罩又被 iframe 边界裁着点不到，
+  // 只能刷新那一格才关得掉。
+  it("工作台侧栏点「＋」只发消息给外壳，不在 iframe 里自己开模态", () => {
+    const wired = wiredWindow();
+    const registered = loadBundle("?pane=sidebar", false, wired.extra);
+    interface El {
+      type: unknown;
+      props: Record<string, unknown>;
+      children: unknown[];
+    }
+    const setCalls: unknown[] = [];
+    const hostRequire = (name: string): unknown => {
+      if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
+      return {
+        createElement: (type: unknown, props: Record<string, unknown>, ...children: unknown[]): El => ({
+          type,
+          props,
+          children,
+        }),
+        useState: (initial: unknown) => [
+          initial,
+          (next: unknown): void => {
+            setCalls.push(next);
+          },
+        ],
+        useEffect: (): void => {},
+      };
+    };
+    const exports = registered?.factory(hostRequire) ?? {};
+    const comps: ((props: { wide?: boolean }) => El)[] = [];
+    const spy = sessionCtx({
+      ids: ["s1"],
+      byId: { s1: { blank: false, cwd: "D:\\work" } },
+      current: "s1",
+      phase: "ready",
+    });
+    const ctx = {
+      ...spy.ctx,
+      slots: {
+        inject: (_name: string, factory: () => unknown[]): void => {
+          factory();
+        },
+        register: (_spec: unknown, comp: (props: { wide?: boolean }) => El): (() => void) => {
+          comps.push(comp);
+          return (): void => {};
+        },
+      },
+    };
+    (exports["apply"] as (c: unknown) => void)(ctx);
+
+    // 底栏两枚：0 = 模式切换、1 = ＋ 打开其他服务
+    expect(comps.length).toBe(2);
+    const rendered = comps[1]?.({});
+    const button = rendered?.children[0] as El | undefined;
+    const onClick = button?.props["onClick"] as ((event: unknown) => void) | undefined;
+    expect(typeof onClick).toBe("function");
+
+    onClick?.(null);
+    const modalCalls = wired.posted.filter((one) => one["type"] === "panes:kinds-modal");
+    expect(modalCalls.length).toBe(1);
+    // 关键：本地那个 open 状态一次都没被置起来
+    expect(setCalls).toEqual([]);
+  });
 });

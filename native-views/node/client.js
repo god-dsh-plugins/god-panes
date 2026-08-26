@@ -646,15 +646,20 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
           .then((list) => (Array.isArray(list) ? list : []))
           .catch(() => []);
       const toggle = (_event) => {
-        const next = !open;
-        setOpen(next);
-        if (!next) return;
         if (inPane()) {
           // 工作台侧栏（窄 iframe）：大弹窗弹不出来，交给外壳在工作台顶层画。居中模态
           // 无坐标，只发一个「开」的信号。旧版客户端发 panes:kinds-menu，外壳两者都认。
+          //
+          // **这条分支绝不能 setOpen(true)**：弹窗归外壳画，本地再开一份就是在侧栏那个
+          // 窄 iframe 里叠出第二个模态；而且它永远是空的——这条路不走 loadPanes，panes
+          // 恒为 []，画出来就是一句「还没有插件注册窗格」，遮罩又被 iframe 边界裁着、
+          // 点不到外面，只能刷新那一格才关得掉。
           window.parent.postMessage({ type: "panes:kinds-modal" }, window.origin);
           return;
         }
+        const next = !open;
+        setOpen(next);
+        if (!next) return;
         // 原生界面（无 ?pane=）：只列第三方业务服务（能作原生页签的那批）——DSH 原生窗格
         // （对话/轨迹/输入框/工具详情/会话列表/完整界面/契约自检）要么已是原生界面的页签、
         // 要么是 DSH 界面裁切，在普通界面出现没有意义。按钮与渲染跟工作台共用一套，只是
@@ -901,6 +906,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * localStorage 上靠 `storage` 事件跟随，见 `followSessionSelection`。这条载的是 cwd
      * 而不是会话 id，正是因为收方不在 DSH runtime 里、只认「哪个文件夹」。
      *
+     * **要去重。** 挂的是 `sessions.list.subscribe`，而那个列表任何一点动静都会通知
+     * （标题变了、某个会话在跑、子代理目录刷新…），不挡一下是十几秒发出二十几条同样的
+     * 消息，外壳每条都要 POST 一次白名单再广播一轮。判据就是真正有意义的那两个字段：
+     * sessionId + cwd 跟上次一样就不发。
+     *
      * 上报 `{ sessionId, cwd, title }`。cwd 在会话列表投影里恒有值，取不到就干脆不上报
      * ——没有文件夹的信号没有意义。
      *
@@ -912,6 +922,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * @param {any} ctx 客户端根上下文
      */
     function reportCurrentSession(ctx) {
+      // 上次报出去的那对值。两个字段分开比、不拼成一个串——拼串要挑一个「两边都不
+      // 可能出现」的分隔符，而 cwd 是用户的路径，挑什么都是赌
+      let last = { sessionId: null, cwd: null };
       const push = () => {
         const snapshot = ctx.sessions.list.getSnapshot();
         const current = snapshot.current;
@@ -928,6 +941,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           }
         }
         if (typeof cwd !== "string" || cwd === "") return;
+        // 只有这两个字段对收方有意义（白名单登记 + 读根切换），一样就别再发一遍
+        if (sessionId === last.sessionId && cwd === last.cwd) return;
+        last = { sessionId, cwd };
         window.parent.postMessage(
           {
             type: "panes:current-session",
