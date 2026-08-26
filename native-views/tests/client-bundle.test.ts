@@ -87,6 +87,7 @@ interface WorkbenchInternals {
     refill: (win: unknown) => boolean;
     current: () => unknown;
   };
+  greetFrame: (win: unknown) => void;
   createViewHub: () => {
     attach: (service: unknown) => () => void;
     list: () => unknown[];
@@ -762,6 +763,43 @@ describe("client bundle", () => {
     expect(spy.opened).toEqual([]);
   });
 
+  // ── 标题上报的握手 ──────────────────────────────────────────────
+  // 首发跟「外壳登记这一格」是一场竞速：外壳在 iframe 的 load 事件里记 contentWindow
+  // （实测 529ms），而这一格装好就自报一次标题（531ms）。消息先到 = 外壳还不认识这个
+  // 窗口、静默丢弃，而标题此后不再变化，那一格的副标题就永远空着。
+  it("收到外壳的 panes:hello 就把标题重报一遍", () => {
+    const wired = wiredWindow();
+    const registered = loadBundle("?pane=chat", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["s1"],
+      byId: { s1: { blank: false, displayTitle: "改工作台的皮" } },
+      current: "s1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+
+    const titles = (): Record<string, unknown>[] =>
+      wired.posted.filter((one) => one["type"] === "panes:session-title");
+    // 装好就自报一次
+    expect(titles()).toEqual([{ type: "panes:session-title", title: "改工作台的皮" }]);
+
+    const onMessage = wired.listeners["message"] ?? [];
+    expect(onMessage.length).toBe(1);
+    // 招呼来了：清掉去重记忆，同一句话真的再发一遍（不清的话 push 会当「没变」直接返回）
+    onMessage[0]?.({ origin: "http://127.0.0.1:0", data: { type: "panes:hello" } });
+    expect(titles()).toEqual([
+      { type: "panes:session-title", title: "改工作台的皮" },
+      { type: "panes:session-title", title: "改工作台的皮" },
+    ]);
+
+    // 跨源、别的 type、载荷不是对象——一律不响应
+    onMessage[0]?.({ origin: "http://别处", data: { type: "panes:hello" } });
+    onMessage[0]?.({ origin: "http://127.0.0.1:0", data: { type: "别的消息" } });
+    onMessage[0]?.({ origin: "http://127.0.0.1:0", data: null });
+    expect(titles().length).toBe(2);
+  });
+
   // 视图选择是**按会话存的**（ui-conversation 那个 session scope 的 chat store 里一个
   // view 字段）。启动时选一次只管住当时连上的那个会话——实测从 A3 切到 A1 后轨迹格
   // 显示的是对话内容，切回 A3 又是轨迹。所以那一格挂个常驻的盯守：页签一旦不是选中态
@@ -1172,6 +1210,30 @@ describe("cwd 变了：先登记白名单再广播", () => {
     expect(late.got).toEqual([]);
     expect(sync.refill(late.win)).toBe(true);
     expect(late.got).toEqual([{ type: "panes:set-workspace", sessionId: "s1", cwd: "D:\\work", title: "甲" }]);
+  });
+
+  // 实测的首屏空副标题：外壳在 iframe 的 load 事件里登记 contentWindow（529ms），而那一格
+  // 的插件一装好就自报一次标题（531ms）——两件事都是任务队列里的任务，谁先谁后看运气。
+  // 消息先到就被静默丢弃，而标题此后不再变化，那一格永远空着。招呼补的就是这一条。
+  it("登记完那一格之后打个招呼，让它把该报的再报一遍", () => {
+    const { createWorkspaceSync, greetFrame } = loadInternals();
+    const late = fakeFrameWindow();
+    const sync = createWorkspaceSync({ admit: (): void => {}, targets: () => [] });
+    sync.set({ sessionId: "s1", cwd: "D:\\work", title: "甲" });
+
+    // onWindow 上挂的就是这一前一后：先把 cwd 给足，再让它开口重报
+    sync.refill(late.win);
+    greetFrame(late.win);
+    expect(late.got).toEqual([
+      { type: "panes:set-workspace", sessionId: "s1", cwd: "D:\\work", title: "甲" },
+      { type: "panes:hello" },
+    ]);
+  });
+
+  it("窗口没了也不炸——那一格可能已经关掉", () => {
+    const { greetFrame } = loadInternals();
+    expect(() => greetFrame(null)).not.toThrow();
+    expect(() => greetFrame(undefined)).not.toThrow();
   });
 
   it("还没有当前工作区时 refill 什么都不发", () => {

@@ -62,6 +62,15 @@ window.__ModuleLoader__.load({
     const shellOrigin = window.origin;
 
     /**
+     * 外壳登记完一格之后打的招呼：**「我认识你了，该报的再报一遍。」**
+     *
+     * 方向是外壳 → 格，收方是每一种窗格（原生格重报标题；静态页形态的第三方窗格可以
+     * 完全忽略它，那不算失礼）。它存在的唯一理由是拆一场竞速，原委见 `reportSessionTitle`
+     * 与 `greetFrame` 各自的注释。
+     */
+    const HELLO_TYPE = "panes:hello";
+
+    /**
      * 问宿主要一个**可有可无**的平台模块。
      *
      * 模块表 `require` 对认不出的种子词是**抛错**，而 primitives 那一批是宿主 shell 共享
@@ -751,6 +760,16 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      *
      * `displayTitle` 始终有值——没有持久标题时它回退到 cwd 的 basename，再不行是会话 id。
      *
+     * > **首发跟外壳登记这一格是一场竞速**，所以还收一条 `panes:hello` 重报。实测首屏
+     * > 副标题空着：这一格的 `load` 事件在 529ms 触发（外壳就是在那里把 `contentWindow`
+     * > 记进 `framesRef` 的），而这里的首发 531ms 到达——两件事都是任务队列里的任务，
+     * > 谁先谁后看运气。消息先到 = 外壳还不认识这个窗口，静默丢弃；而标题此后不再变化，
+     * > 那一格就永远空着，直到人手动切一次会话。
+     * >
+     * > 两个方向都可能漏，所以两条路各留一条活口：**hello 要是先于本插件挂上监听而丢掉，
+     * > 下面这次首发仍会发出去**（那时外壳早已登记完）；**首发要是先于外壳登记而丢掉，
+     * > hello 会把它补回来**。两条至少活一条，副标题就不会空着。
+     *
      * @param {any} ctx 客户端根上下文
      */
     function reportSessionTitle(ctx) {
@@ -767,6 +786,21 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         // 收方按 event.source 认是哪一格发的——那是引用比较，跨源一样成立
         window.parent.postMessage({ type: "panes:session-title", title }, shellOrigin);
       };
+      // 监听要**挂在首发之前**：外壳可能在我们装好之前就打过招呼了，那一条已经没救；
+      // 但反过来「挂晚了又恰好错过一条」这种自找的漏，一行顺序就能免掉
+      ctx.effect(() => {
+        const onHello = (event) => {
+          if (event.origin !== shellOrigin) return;
+          const data = event.data;
+          if (data === null || typeof data !== "object") return;
+          if (data.type !== HELLO_TYPE) return;
+          // 清掉去重记忆，逼 push 真的再发一次——外壳要的就是「该报的再报一遍」
+          last = null;
+          push();
+        };
+        window.addEventListener("message", onHello);
+        return () => window.removeEventListener("message", onHello);
+      }, "god-pane-native-views: 收外壳的招呼，重报标题");
       ctx.effect(() => ctx.sessions.list.subscribe(push), "god-pane-native-views: 报告会话标题");
       push();
     }
@@ -1448,6 +1482,27 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       });
     }
 
+    /**
+     * 跟刚登记好的那一格打个招呼：**「我认识你了，该报的再报一遍。」**
+     *
+     * > **它拆的是一场竞速。** 外壳是在 iframe 的 `load` 事件里把 `contentWindow` 记进
+     * > `framesRef` 的，而那一格的插件一装好就会自报一次标题——两件事都是任务队列里的
+     * > 任务，谁先谁后看运气。实测 `load` 在 529ms、标题消息 531ms 到达，就差这 2ms；
+     * > 反过来的那一次，消息先到，外壳还不认识这个窗口，静默丢弃，而标题此后不再变化，
+     * > 那一格的副标题就**永远空着**，直到人手动切一次会话。
+     * >
+     * > 招呼要在 `refill` **之后**发：先把这一格该知道的（cwd）给足，再让它开口重报。
+     *
+     * 跟 `refill` 一样，收不收得到都不追问：静态页形态的第三方窗格完全可以忽略这一条，
+     * 它们的标题本来就是自己写的。
+     *
+     * @param {any} win 那一格 iframe 的 contentWindow
+     */
+    function greetFrame(win) {
+      if (win === null || win === undefined) return;
+      win.postMessage({ type: HELLO_TYPE }, shellOrigin);
+    }
+
     function createWorkspaceSync(options) {
       let last = null;
       const post = (win, workspace) => {
@@ -1468,6 +1523,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         /**
          * 某一格刚 load 完，补发一次。补的是「格子建在信号之后」的时序——那一格错过了
          * 广播，而静态页的脚本先于 `load` 事件注册好监听，此刻补发一定收得到。
+         *
+         * **`greetFrame` 是同一种思路的反方向**：这一条补的是外壳早已知道、而那一格还没
+         * 听到的东西（cwd）；那一条讨的是那一格早已知道、而外壳当时还没登记好收不下的
+         * 东西（标题）。两条都挂在 `onWindow` 上，一前一后。
          */
         refill(win) {
           if (last === null) return false;
@@ -2605,6 +2664,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                       framesRef.current.set(tabId, win);
                       // 这一格建在信号之后，补发一次当前工作区
                       sync.refill(win);
+                      // 登记完了才打招呼——它收到就把该报的再报一遍（首屏副标题空着那场
+                      // 竞速就是这么拆的，见 greetFrame）
+                      greetFrame(win);
                     }
                   },
                 }),
@@ -3035,6 +3097,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     window.__godPanesWorkbench = {
       mergeKinds,
       createWorkspaceSync,
+      greetFrame,
       createViewHub,
       createTitleBoard,
       computeLayout,
