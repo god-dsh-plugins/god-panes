@@ -1090,6 +1090,16 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
     expect(css).toContain(".pw-tab-sub");
   });
 
+  // 选中那一格正是人在看的，一枚常驻的叉杵在旁边只会让人担心手滑；而切 display 的话
+  // 标签宽度会在鼠标进出时跳一下，一排标签跟着抖，所以位置一直占着、只切 opacity。
+  it("叉只在悬停这枚标签时出现，盒子 20px，选中态不再常驻", () => {
+    const { css } = applyWorkbench();
+    expect(css).toContain(".pw-tab:hover .pw-tab-close { opacity: 0.7; }");
+    expect(css).not.toContain(".pw-tab.is-active .pw-tab-close");
+    expect(css).toMatch(/\.pw-tab-close \{\s*width: 20px; height: 20px/);
+    expect(css).not.toContain("display: none");
+  });
+
   // 侧栏跟舞台之间那道缝吃的是宿主一条**未公开的 data 属性**：AppFrame 在侧栏边上渲染
   // 一条没有任何视觉的 8px 拖拽热区，我们把自己那套分割线画上去。只认属性、不碰哈希
   // 类名——那个类名每次构建都变。
@@ -1179,6 +1189,14 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
     );
     expect(subs.length).toBe(1);
     expect((subs[0] as { children: unknown[] }).children).toEqual(["对话 · 改工作台的皮"]);
+
+    // 叉是矢量、不是文本「×」——那个字符放大之后发虚、基线也对不齐
+    const close = withSub.children.find(
+      (one) => (one as { props?: Record<string, unknown> })?.props?.["className"] === "pw-tab-close",
+    ) as { children: unknown[] } | undefined;
+    expect(close?.children).not.toContain("×");
+    const glyph = close?.children?.[0] as { type: unknown; props: Record<string, unknown> };
+    expect(glyph.type).toBe("svg");
 
     const without = PaneTab({
       icon: "💬",

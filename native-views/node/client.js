@@ -256,6 +256,39 @@ window.__ModuleLoader__.load({
     );
 
     /**
+     * 拿宿主图标集里的一枚，渲染成 React 元素。
+     *
+     * `@deepseek-ai/dsh-client-ui-primitives` 把 `ic_ds_*` 那套图标整体再导出了一遍
+     * （`icons/index.tsx` 里五十多个 `Icon*`），全是 `fill="currentColor"` 的线框 SVG、
+     * 收 `{ size, className }` 两个 prop——正好对上工作台「图标随文字走」的用法。
+     *
+     * 名字认不出来（模块表里没有 primitives、或者字面量打错了）返回 `null`，兜底由调用点
+     * 自己决定：**这个函数不替人做主**，标签那边要回退成问号图标，按钮那边要回退成内联
+     * 字形，两种兜底不一样。
+     *
+     * @param {string} name primitives 里的导出名，形如 "IconPlusOutline16"
+     * @param {number} size 边长（px）
+     * @returns {any} 一个 React 元素；认不出来是 null
+     */
+    function hostIcon(name, size) {
+      const Glyph = primitives[name];
+      if (typeof Glyph !== "function") return null;
+      return h(Glyph, { size });
+    }
+
+    /**
+     * 关掉标签那枚叉的**兜底**字形（宿主图标集拿不到时才用）。
+     *
+     * 刻意不是文本「×」：那个字符放大之后边缘发虚、上下对不齐基线，而这枚叉要长到 20px
+     * 的按钮里去。两条线、stroke 1.5、`currentColor`，跟宿主线框图标一个气质。
+     */
+    const ICON_CLOSE = h(
+      "svg",
+      { viewBox: "0 0 16 16", width: 11, height: 11, fill: "none", "aria-hidden": "true" },
+      h("path", { d: "M4 4l8 8M12 4l-8 8", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" }),
+    );
+
+    /**
      * 侧栏那枚「＋」跟工作台画布之间的信号线。
      *
      * 两头是**两个座位上的两个组件**——钮在 `sidebar.footer.action`，画布在
@@ -1883,12 +1916,15 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-size: 11px; color: var(--pw-text-dim);
 }
+/* 叉：**只在悬停这枚标签时出现**（选中不出——选中的那一格正是人在看的，一枚常驻的叉
+   杵在旁边只会让人担心手滑）。位置一直占着、切的是 opacity 不是 display：用 display 的话
+   标签宽度会在鼠标进出时跳一下，一排标签跟着抖 */
 .pw-tab-close {
-  width: 16px; height: 16px; display: grid; place-items: center; flex: none;
-  padding: 0; cursor: pointer; opacity: 0; font-size: 12px; line-height: 1;
+  width: 20px; height: 20px; display: grid; place-items: center; flex: none;
+  padding: 0; cursor: pointer; opacity: 0; line-height: 0;
   color: inherit; background: transparent; border: none; border-radius: 4px;
 }
-.pw-tab:hover .pw-tab-close, .pw-tab.is-active .pw-tab-close { opacity: 0.7; }
+.pw-tab:hover .pw-tab-close { opacity: 0.7; }
 .pw-tab-close:hover { opacity: 1; background: var(--pw-tab-hover); }
 /* 内容层：全部 iframe 与组件容器的**唯一**父节点。谁都不换父、key 只增不动——
    搬动一个 iframe 的 DOM 位置等于让它整个重新加载，见 orderTabs 那段注释 */
@@ -2206,7 +2242,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
             onMouseDown: (event) => event.stopPropagation(),
             onClick: props.onClose,
           },
-          "×",
+          // 矢量叉，不用文本「×」——那个字符放大之后发虚、基线也对不齐
+          hostIcon("IconCloseOutline16", 11) ?? ICON_CLOSE,
         ),
       );
     }
