@@ -342,12 +342,12 @@ describe("client bundle", () => {
     }).not.toThrow();
   });
 
-  it("没有 ?pane= 参数时只挂 launcher 按钮——不裁任何东西、不碰 sessions/layout/effect", () => {
+  it("没有 ?pane= 参数时只挂模式切换那一枚——不裁任何东西、不碰 sessions/layout/effect", () => {
     const registered = loadBundle("");
     const exports = registered?.factory(fakeHostRequire) ?? {};
     const apply = exports["apply"] as (ctx: unknown) => void;
     let injectedSlotName: unknown = null;
-    let registeredCount = 0;
+    const registeredIds: unknown[] = [];
     let layoutTouched = false;
     let sessionsTouched = false;
     let effectTouched = false;
@@ -357,8 +357,8 @@ describe("client bundle", () => {
           injectedSlotName = name;
           factory(); // 触发工厂函数，确认里面的 register 调用不抛
         },
-        register: (): (() => void) => {
-          registeredCount += 1;
+        register: (spec: { id?: unknown }): (() => void) => {
+          registeredIds.push(spec.id);
           return (): void => {};
         },
       },
@@ -387,9 +387,10 @@ describe("client bundle", () => {
       },
     };
     apply(ctx);
-    // 挂了底栏：模式切换 + ＋ 两个入口，占的还是同一个 list 座
+    // 普通界面只挂模式切换那一枚。「＋ 打开其他服务」是工作台侧栏格专属——普通界面
+    // 走的是「对话 / 轨迹」旁那排原生视图页签，不需要再开一个弹窗选一次
     expect(injectedSlotName).toBe("sidebar.footer.action");
-    expect(registeredCount).toBe(2);
+    expect(registeredIds).toEqual(["panes-mode"]);
     // 没走任何裁剪逻辑——那是窗格模式才做的事，裸页面不该碰
     expect(layoutTouched).toBe(false);
     expect(sessionsTouched).toBe(false);
@@ -564,10 +565,10 @@ describe("client bundle", () => {
     expect(current()[1]?.["cwd"]).toBe("D:\\other");
   });
 
-  // 工作台侧栏那格点「＋」：弹窗归外壳画。本地再 setOpen(true) 就是在窄 iframe 里叠出
-  // 第二个模态，而且它恒为空（这条路不拉 /panes/kinds），遮罩又被 iframe 边界裁着点不到，
-  // 只能刷新那一格才关得掉。
-  it("工作台侧栏点「＋」只发消息给外壳，不在 iframe 里自己开模态", () => {
+  // 工作台侧栏那格是「＋」唯一的宿主，而它点下去只发一条消息：弹窗归外壳画。本地再
+  // 开一份就是在窄 iframe 里叠出第二个模态，遮罩被边界裁着点不到，只能刷新那一格才关
+  // 得掉——所以这里连 useState 的 setter 被调用都要钉死为零次。
+  it("工作台侧栏底栏两枚都在，点「＋」只发消息给外壳、不在 iframe 里自己开模态", () => {
     const wired = wiredWindow();
     const registered = loadBundle("?pane=sidebar", false, wired.extra);
     interface El {
@@ -594,6 +595,7 @@ describe("client bundle", () => {
       };
     };
     const exports = registered?.factory(hostRequire) ?? {};
+    const ids: unknown[] = [];
     const comps: ((props: { wide?: boolean }) => El)[] = [];
     const spy = sessionCtx({
       ids: ["s1"],
@@ -607,7 +609,11 @@ describe("client bundle", () => {
         inject: (_name: string, factory: () => unknown[]): void => {
           factory();
         },
-        register: (_spec: unknown, comp: (props: { wide?: boolean }) => El): (() => void) => {
+        register: (
+          spec: { id?: unknown },
+          comp: (props: { wide?: boolean }) => El,
+        ): (() => void) => {
+          ids.push(spec.id);
           comps.push(comp);
           return (): void => {};
         },
@@ -615,17 +621,18 @@ describe("client bundle", () => {
     };
     (exports["apply"] as (c: unknown) => void)(ctx);
 
-    // 底栏两枚：0 = 模式切换、1 = ＋ 打开其他服务
-    expect(comps.length).toBe(2);
-    const rendered = comps[1]?.({});
-    const button = rendered?.children[0] as El | undefined;
+    // 工作台侧栏格两枚都在（普通界面只有前一枚，见上面那条用例）
+    expect(ids).toEqual(["panes-mode", "panes-add"]);
+    // ＋ 现在直接就是那颗按钮，没有外层包装 div（页内弹窗那套全删了）
+    const button = comps[1]?.({});
+    expect(button?.type).toBe("button");
     const onClick = button?.props["onClick"] as ((event: unknown) => void) | undefined;
     expect(typeof onClick).toBe("function");
 
     onClick?.(null);
     const modalCalls = wired.posted.filter((one) => one["type"] === "panes:kinds-modal");
     expect(modalCalls.length).toBe(1);
-    // 关键：本地那个 open 状态一次都没被置起来
+    // 关键：一个本地状态都没置起来（这颗按钮现在压根没有 useState）
     expect(setCalls).toEqual([]);
   });
 

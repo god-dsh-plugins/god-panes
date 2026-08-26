@@ -42,16 +42,6 @@ window.__ModuleLoader__.load({
 
     const React = hostRequire("react");
     const h = React.createElement;
-    // 侧栏折叠 rail 上有 transform，`position: fixed` 会被它收拢成相对 rail 定位、弹窗被裁。
-    // 所以大弹窗要 portal 到 document.body 才真正铺满视口。react-dom 不在表里就退回页内渲染
-    // （大概率被裁，但比整插件不加载强）。
-    let ReactDOM = null;
-    try {
-      ReactDOM = hostRequire("react-dom");
-    } catch {
-      ReactDOM = null;
-    }
-
     /** 往外壳发消息用的 targetOrigin。外壳与各格同源，这里就是自己的 origin。 */
     const shellOrigin = window.origin;
 
@@ -210,7 +200,7 @@ window.__ModuleLoader__.load({
   cursor: pointer; font: inherit; color: inherit;
   background: transparent; border: 0; border-radius: 50%;
 }
-.panes-add:hover, .panes-add.is-open { background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.1)); }
+.panes-add:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.1)); }
 /* 展开态：＋ 变成与「设置」同框的全宽行「[＋] 打开其他服务」，左对齐、字号 14px 与设置一致 */
 .panes-add.panes-add-wide {
   flex: 1; justify-content: flex-start; gap: 8px;
@@ -221,68 +211,6 @@ window.__ModuleLoader__.load({
 }
 .panes-add.panes-add-wide:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.07)); }
 .panes-add-label { font-size: 14px; line-height: 1; }
-.panes-add-wrap { position: relative; display: flex; align-items: center; }
-.panes-add-menu {
-  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 3000;
-  min-width: 168px; padding: 4px; display: flex; flex-direction: column;
-  background: var(--dsw-surface-bg, #1e1e1e); color: inherit;
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
-}
-.panes-add-item {
-  display: flex; align-items: center; gap: 8px;
-  padding: 7px 10px; border: 0; border-radius: 6px;
-  cursor: pointer; font: inherit; font-size: 13px; color: inherit;
-  background: transparent; text-align: left;
-}
-.panes-add-item:hover { background: rgba(255, 255, 255, 0.08); }
-.panes-add-ico { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
-.panes-add-txt { flex: 1; }
-/* ＋「打开其他服务」：居中模态大弹窗（不借 DSH 设置组件，用 dsw 别名 token 自绘） */
-.panes-modal-overlay {
-  position: fixed; inset: 0; z-index: 5000;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex; align-items: center; justify-content: center;
-}
-.panes-modal {
-  width: min(440px, calc(100vw - 40px)); max-height: min(72vh, 540px);
-  display: flex; flex-direction: column;
-  background: var(--dsw-surface-bg, #1e1e1e); color: var(--dsw-alias-label-primary, inherit);
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 12px;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); overflow: hidden;
-}
-.panes-modal-head {
-  flex: none; display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 14px 12px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-}
-.panes-modal-title { font-size: 14px; color: var(--dsw-alias-label-primary, inherit); }
-.panes-modal-close {
-  width: 24px; height: 24px; display: grid; place-items: center; cursor: pointer;
-  color: var(--dsw-alias-label-secondary, #9a9a9a); background: transparent; border: 0;
-  border-radius: 6px; font-size: 16px; line-height: 1;
-}
-.panes-modal-close:hover { color: inherit; background: rgba(255, 255, 255, 0.08); }
-.panes-modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 12px; }
-.panes-modal-group {
-  padding: 10px 10px 4px; font-size: 11px; color: var(--dsw-alias-label-secondary, #9a9a9a);
-  letter-spacing: 0.2px;
-}
-.panes-modal-item {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 8px 10px; border: 0; border-radius: 7px; cursor: pointer;
-  background: transparent; color: inherit; font: inherit; text-align: left;
-}
-.panes-modal-item:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08)); }
-.panes-modal-ico {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; font-size: 15px; flex: none;
-}
-.panes-modal-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
-.panes-modal-label { font-size: 13px; color: var(--dsw-alias-label-primary, inherit); line-height: 1.2; }
-.panes-modal-desc { font-size: 11.5px; color: var(--dsw-alias-label-secondary, #9a9a9a); line-height: 1.3; }
-.panes-modal-empty {
-  padding: 22px 10px; font-size: 12px; color: var(--dsw-alias-label-secondary, #9a9a9a); text-align: center;
-}
 `;
       document.head.appendChild(style);
     }
@@ -548,21 +476,6 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
     }
 
     /**
-     * 点「＋ 打开其他服务」菜单里的业务服务 → 点它对应的原生视图页签（切到那个 view）。
-     *
-     * 业务 view 已由 registerNativeViews 注册成 `conversation.view` 页签；菜单里点它，
-     * 等同于点那个页签按钮（DSH 会 setView 并把视图区切成 iframe）。不用自造 setView——
-     * 页签按钮就是切 view 的权威入口。
-     *
-     * @param {string} label 页签显示名（跟注册时的 label 一致）
-     */
-    function clickServiceViewTab(label) {
-      const tabs = [...document.querySelectorAll(S["视图页签"])];
-      const target = tabs.find((el) => el.textContent.trim() === label);
-      if (target !== undefined) target.click();
-    }
-
-    /**
      * 把侧栏的折叠状态报给外壳。
      *
      * **折叠与展开一概归 DSH 自己管**，这里只当个传声筒：外壳照着换那一列的宽度
@@ -669,175 +582,39 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
     }
 
     /**
-     * ＋ 按钮：圆形纯图标钮（像官方「收起侧边栏」），点开把**已注册的窗格**列出来。
+     * ＋ 按钮：圆形纯图标钮（像官方「收起侧边栏」），点一下让**外壳**把窗格登记处的
+     * 大弹窗画出来。
      *
-     * **不再有「服务浮层」**——`＋` 菜单是纯窗格登记处：native-views 的 DSH 原生窗格
-     * （对话/轨迹/输入框/…）与第三方插件经 `panes.register` 报上来的窗格都在这里。
+     * **只在工作台侧栏格里出现。** 普通界面（无 `?pane=`）不再挂它：那里的入口是
+     * 「对话 / 轨迹」旁边那排原生视图页签（`registerNativeViews` 注册的），点页签就切，
+     * 比先开一个弹窗再选一次短一步；而 DSH 界面裁切出来的那几种窗格（输入框 / 工具详情 /
+     * 会话列表 / 完整界面 / 契约自检）本来就只在工作台里才有意义。
      *
-     * **一个组件、两种上下文**（不写两遍界面）：
-     * - 裸页面（无 `?pane=`）：页内弹菜单；点「对话/轨迹」→ 切 DSH 对应页签，其它无动作
-     * - 工作台侧栏（`?pane=`，窄 iframe）：postMessage 给外壳，外壳在 /panes 顶层画菜单
-     *   （不被窄 iframe 裁切）；点任一 → 进放置模式（点、再点选落点）
-     *
-     * 窗格清单**打开那一刻现读 `/panes/kinds`**——实例跑着时 attach 进来的窗格不刷新也看得见。
+     * 所以这个组件退化成一枚**没有本地状态**的按钮：点击 = 发一条 `panes:kinds-modal`。
+     * 弹窗内容（现拉 `/panes/kinds`、按 group 分组、点某项进放置模式）全在外壳那边，
+     * 这一侧一个字都不画——窄 iframe 里画的弹窗会被边界裁住，那是修过一次的坑。
      *
      * @param {{ wide?: boolean }} props
      */
     function PanesAddButton({ wide }) {
-      const [open, setOpen] = React.useState(false);
-      const [panes, setPanes] = React.useState([]);
-      const inPane = () => new URLSearchParams(window.location.search).has("pane");
-      const loadPanes = () =>
-        fetch("/panes/kinds", { cache: "no-store" })
-          .then((res) => res.json())
-          .then((list) => (Array.isArray(list) ? list : []))
-          .catch(() => []);
-      const toggle = (_event) => {
-        if (inPane()) {
-          // 工作台侧栏（窄 iframe）：大弹窗弹不出来，交给外壳在工作台顶层画。居中模态
-          // 无坐标，只发一个「开」的信号。旧版客户端发 panes:kinds-menu，外壳两者都认。
-          //
-          // **这条分支绝不能 setOpen(true)**：弹窗归外壳画，本地再开一份就是在侧栏那个
-          // 窄 iframe 里叠出第二个模态；而且它永远是空的——这条路不走 loadPanes，panes
-          // 恒为 []，画出来就是一句「还没有插件注册窗格」，遮罩又被 iframe 边界裁着、
-          // 点不到外面，只能刷新那一格才关得掉。
-          window.parent.postMessage({ type: "panes:kinds-modal" }, window.origin);
-          return;
-        }
-        const next = !open;
-        setOpen(next);
-        if (!next) return;
-        // 原生界面（无 ?pane=）：只列第三方业务服务（能作原生页签的那批）——DSH 原生窗格
-        // （对话/轨迹/输入框/工具详情/会话列表/完整界面/契约自检）要么已是原生界面的页签、
-        // 要么是 DSH 界面裁切，在普通界面出现没有意义。按钮与渲染跟工作台共用一套，只是
-        // 内容数据按宿主不同（工作台侧栏走上面的 postMessage，外壳按全量画）。
-        loadPanes().then((list) => setPanes(list.filter((k) => k.group !== "native")));
+      const openShellModal = () => {
+        // 居中模态无坐标，只发一个「开」的信号。旧版客户端发 panes:kinds-menu，外壳两者都认
+        window.parent.postMessage({ type: "panes:kinds-modal" }, window.origin);
       };
-      const pick = (kind) => {
-        // 原生界面（无 ?pane=）：能对应 DSH 视图页签的切页签（对话=0、轨迹=1）；
-        // 第三方业务窗格（files/git/星轨/图…）已注册成原生视图页签，点菜单 = 点那个页签；
-        // 只有 DSH 界面裁切（group=native 且非对话/轨迹）才跳 /panes 进放置。
-        const viewIndex = KIND_TO_VIEW[kind.id];
-        if (viewIndex !== undefined) {
-          selectViewByIndex(viewIndex);
-        } else if (kind.group !== "native") {
-          clickServiceViewTab(kind.label);
-        } else {
-          window.location.href = `/panes?place=${encodeURIComponent(kind.id)}`;
-        }
-        setOpen(false);
-      };
-
-      // Esc 关闭大弹窗（打开时挂、关掉时摘）
-      React.useEffect(() => {
-        if (!open) return;
-        const onKey = (event) => {
-          if (event.key !== "Escape") return;
-          setOpen(false);
-        };
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-      }, [open]);
-
-      const groupOf = (kind) => (kind.group === "native" ? "native" : "third");
-      const native = panes.filter((k) => groupOf(k) === "native");
-      const third = panes.filter((k) => groupOf(k) === "third");
-      const groups = [];
-      if (native.length > 0) groups.push(["原生窗格", native]);
-      if (third.length > 0) groups.push(["第三方窗格", third]);
-
-      const modalItem = (kind) =>
-        h(
-          "button",
-          {
-            key: kind.id,
-            type: "button",
-            className: "panes-modal-item",
-            onClick: () => pick(kind),
-          },
-          h("span", { className: "panes-modal-ico" }, kind.icon ?? ""),
-          h(
-            "span",
-            { className: "panes-modal-text" },
-            h("span", { className: "panes-modal-label" }, kind.label),
-            typeof kind.description === "string" && kind.description.length > 0
-              ? h("span", { className: "panes-modal-desc" }, kind.description)
-              : null,
-          ),
-        );
-
-      const modal = open
-        ? h(
-            "div",
-            {
-              className: "panes-modal-overlay",
-              onMouseDown: (event) => {
-                // 点遮罩（卡片外）关闭；点卡片内部不关
-                if (event.target === event.currentTarget) setOpen(false);
-              },
-            },
-            h(
-              "div",
-              { className: "panes-modal" },
-              h(
-                "div",
-                { className: "panes-modal-head" },
-                h("span", { className: "panes-modal-title" }, "打开其他服务"),
-                h(
-                  "button",
-                  { type: "button", className: "panes-modal-close", onClick: () => setOpen(false) },
-                  "×",
-                ),
-              ),
-              h(
-                "div",
-                { className: "panes-modal-body" },
-                panes.length === 0
-                  ? h("span", { className: "panes-modal-empty" }, "还没有插件注册窗格")
-                  : groups.map(([title, list]) =>
-                      h(
-                        "div",
-                        { key: title },
-                        h("div", { className: "panes-modal-group" }, title),
-                        list.map(modalItem),
-                      ),
-                    ),
-              ),
-            ),
-          )
-        : null;
-
       return h(
-        "div",
-        { className: "panes-add-wrap" },
-        h(
-          "button",
-          {
-            type: "button",
-            className:
-              wide === true
-                ? open
-                  ? "panes-add panes-add-wide is-open"
-                  : "panes-add panes-add-wide"
-                : open
-                  ? "panes-add is-open"
-                  : "panes-add",
-            onClick: toggle,
-            title: "打开其他服务",
-            "aria-expanded": String(open),
-            "aria-haspopup": "dialog",
-          },
-          wide === true
-            ? [ICON_PLUS, h("span", { className: "panes-add-label" }, "打开其他服务")]
-            : ICON_PLUS,
-        ),
-        ReactDOM !== null ? ReactDOM.createPortal(modal, document.body) : modal,
+        "button",
+        {
+          type: "button",
+          className: wide === true ? "panes-add panes-add-wide" : "panes-add",
+          onClick: openShellModal,
+          title: "打开其他服务",
+          "aria-haspopup": "dialog",
+        },
+        wide === true
+          ? [ICON_PLUS, h("span", { className: "panes-add-label" }, "打开其他服务")]
+          : ICON_PLUS,
       );
     }
-
-    /** 原生界面里，哪些窗格 id 对应 DSH 视图页签（native-views 的 PANE_MODES 值）。 */
-    const KIND_TO_VIEW = { chat: 0, trajectory: 1 };
-
     /**
      * 工作台侧栏禁用「设置」。DSH 设置面板是 viewport 固定弹层，在窄 iframe 里会被裁住
      * （弹不出来）。简单做法：拦截设置按钮点击（capture 冒泡前 preventDefault+stopPropagation），
@@ -875,16 +652,27 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
     }
 
     /**
-     * 侧栏底部加**两个**入口：一个「普通 ↔ panes」模式切换，一个「＋」打开其他服务。
+     * 往侧栏底部塞入口。**两种宿主塞的不是同一套**：
      *
-     * **裸页面与工作台侧栏共用这一份**：裸页面走 `?pane=` 为 null 时调它，工作台侧栏
-     * （`mode.sidebarShell === true`）也调它——两边都得到与普通侧栏一致的 footer
-     * （模式切换＋服务菜单＋设置）。模式切换钮在 `toggleMode` 里做上下文感知：
-     * 裸页面去 `/panes`、工作台侧栏顶层回 `/`。
+     * | | 模式切换 | ＋ 打开其他服务 |
+     * |---|---|---|
+     * | 普通界面（无 `?pane=`） | 有 | **没有** |
+     * | 工作台侧栏格（`sidebarShell`） | 有 | 有 |
+     *
+     * 普通界面不给「＋」，是因为那里已经有更短的路：第三方业务窗格（星轨 / 图 / files…）
+     * 由 `registerNativeViews` 挂成了「对话 / 轨迹」旁边的原生视图页签，点页签就切，
+     * 比先开弹窗再选一次少一步；而 DSH 界面裁切出来的那几种（输入框 / 工具详情 /
+     * 会话列表 / 完整界面 / 契约自检）本来就只在工作台里才有意义，在普通界面列出来
+     * 点了也只能跳去 `/panes`。
+     *
+     * 模式切换钮两边都有，它在 `toggleMode` 里做上下文感知：裸页面去 `/panes`、
+     * 工作台侧栏顶层回 `/`。
      *
      * @param {any} ctx 客户端根上下文
+     * @param {{ withAdd?: boolean }} [options] `withAdd` 为 true 才挂「＋」
      */
-    function registerFooterBar(ctx) {
+    function registerFooterBar(ctx, options) {
+      const withAdd = options !== undefined && options.withAdd === true;
       // footer 那条座的语义是「Settings 旁边」，容器天生 flex-direction: row，两枚按钮
       // 会横着排开；侧栏折叠成 56px 轨时更是挤不下。翻成竖排、居中对齐（跟工作台内部
       // 那三枚工具同一约定），窄轨下两张 28×28 图标就居中成一列。
@@ -904,16 +692,23 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 `;
       document.head.appendChild(style);
 
-      ctx.slots.inject("sidebar.footer.action", () => [
-        ctx.slots.register(
-          { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
-          PanesModeToggle,
-        ),
-        ctx.slots.register(
-          { name: "sidebar.footer.action", id: "panes-add", order: 6, label: () => "打开其他服务" },
-          PanesAddButton,
-        ),
-      ]);
+      ctx.slots.inject("sidebar.footer.action", () => {
+        const disposers = [
+          ctx.slots.register(
+            { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
+            PanesModeToggle,
+          ),
+        ];
+        if (withAdd) {
+          disposers.push(
+            ctx.slots.register(
+              { name: "sidebar.footer.action", id: "panes-add", order: 6, label: () => "打开其他服务" },
+              PanesAddButton,
+            ),
+          );
+        }
+        return disposers;
+      });
     }
 
     /**
@@ -1370,7 +1165,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         // 工作台里的侧栏也走正常 footer（模式切换＋窗格菜单＋设置），跟普通侧栏对齐。
         // DSH 设置面板（viewport 固定弹层）在窄 iframe 里会被裁住——工作台里直接禁点设置，
         // 提示回主页面用（简单，不当 hack）。
-        registerFooterBar(ctx);
+        registerFooterBar(ctx, { withAdd: true });
         disableSettingsInPane();
         // 会话列表格是「跟随会话」的权威信号源：用户在这格点会话，cwd 报给外壳转播
         reportCurrentSession(ctx);
@@ -1395,7 +1190,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 
       const paneKind = new URLSearchParams(window.location.search).get("pane");
       if (paneKind === null) {
-        registerFooterBar(ctx);
+        // 普通界面只给模式切换那一枚，不给「＋」：见 registerFooterBar 那张表
+        registerFooterBar(ctx, { withAdd: false });
         // 普通界面把「第三方业务窗格」注册成 DSH 原生视图页签（挂在「对话/轨迹」旁）——
         // A 方案：服务页面一份、原生 tab 用 iframe 引同一份。见 registerNativeViews。
         registerNativeViews(ctx);
