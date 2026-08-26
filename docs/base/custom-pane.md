@@ -262,3 +262,27 @@ CSS 变量不穿透 document 边界——外壳定义在自己 `:root` 上的颜
 
 这一层的失效是静默的：越界读成功了不会报错，只会安静地把工作区外的东西发出去。所以每种
 越界姿势都该钉一个用例，两个示例插件各有一份可抄。
+
+## `panes:*` 消息全表
+
+外壳与各格之间只靠 `postMessage` 说话，`type` 一律以 `panes:` 打头。**收方一律先校验
+`event.origin !== window.origin` 就丢弃**——跨源的窗格收发不了任何消息（所以描述符的
+`src` 必须是本实例上的绝对路径）。
+
+除 `panes:set-workspace` 外全是**格 → 外壳**（`window.parent.postMessage`）。
+
+| type | 谁发 | 谁收 | 载荷 | 干什么 |
+|---|---|---|---|---|
+| `panes:sidebar-state` | 会话列表格（`?pane=sidebar`） | 外壳 | `{ collapsed: boolean }` | 侧栏折叠了没。**正常路径不走它**——同源时直接同步调外壳的 `panesSetSideCollapsed(collapsed)`，宽度与内容同帧改完；这条是跨源与漏收的兜底，每 800 ms 无条件重报一次当前真值 |
+| `panes:sidebar-tool` | 侧栏内页的工具钮（**旧版客户端**） | 外壳 | `{ tool: "menu" \| "reset" \| "editor", y?: number }` | 侧栏底部那几枚工具的动作在外壳做。现版 client 不再发这条，外壳仍认——菜单一律画在外壳层，别在窄 iframe 里弹 |
+| `panes:kinds-menu` | 「＋」按钮（**旧版客户端**） | 外壳 | 无 | 同下，老名字，外壳两个都认 |
+| `panes:kinds-modal` | 工作台侧栏格里的「＋」 | 外壳 | 无 | 让外壳在工作台顶层画那个居中模态。**发方不许自己也开一份**：窄 iframe 里叠出来的那个既是空的、又被边界裁着关不掉 |
+| `panes:toast` | 会话列表格 | 外壳 | `{ text: string }` | 让外壳弹一句提示（现在只有「设置请回主页面」一处） |
+| `panes:session-title` | **每一格**，自制窗格也可以发 | 外壳 | `{ title: string \| null }` | 格子标题栏右侧显示什么。外壳按 `contentWindow` 的引用反查是哪一格发的，跟窗格类型无关 |
+| `panes:current-session` | **只有会话列表格** | 外壳 | `{ sessionId, cwd, title }` | 跟随会话的信号源。外壳记住它、POST 登记进 `/panes/workspaces` 白名单、再广播下面那条。发方要按 `sessionId` + `cwd` 去重，否则会话列表一动就发一条 |
+| `panes:set-workspace` | **外壳** | 所有 iframe（真正听的是文件类第三方窗格） | `{ sessionId, cwd, title }` | 把当前工作区转播下去。新格子加载完（`load` 事件）补发一次，补的是「格子建在信号之后」的时序 |
+
+**原生格跟随会话不在这张表里。** 对话 / 轨迹 / 输入框那几格靠的是宿主持久化的
+`localStorage['dsh.sessions.current']` 加 `storage` 事件（同源 iframe 共享那把钥匙），
+跟外壳没有关系——这张表转播的是 cwd，那条链换的是会话 id。细节见
+`docs/native-views/pane-mode.md` 的「跟随会话」节。

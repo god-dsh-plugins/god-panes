@@ -11,7 +11,7 @@
 | `trajectory` | center | 收页头、**收输入框**、选视图页签 1 |
 | `composer` | center | 收页头，**只留输入框**、压成贴边形态（视图区收掉） |
 | `details` | details | 喊 `layout.openDetails()` |
-| `sidebar` | sidebar | 上报折叠状态、塞工作台按钮 |
+| `sidebar` | sidebar | 上报折叠状态、塞工作台按钮、上报当前会话 |
 | `contract` | —— | **不裁**，在完整界面上逐条验宿主契约（见 host-contract 篇） |
 | `full` | —— | 表里没有，一概不裁，就是完整界面 |
 
@@ -102,6 +102,9 @@ blank），实测第二格连上了一个空白会话，而 hero 相位下页头
 `installSkipHero` 反过来：列表就绪后挑最近一个有内容的会话打开。已经落在对话页上就不抢，
 一个有内容的会话都没有时什么也不做（只能停在 hero）。
 
+**但持久化里有可用选择时这条整个让位**——见下一节。挑「最近一个非空会话」是没得选时的
+兜底，一旦知道用户上次点的是哪个，再自作主张就是刷新一格跳到别的会话上、跟旁边几格散开。
+
 ### 3. 选视图页签只能靠点它，而且不能定次数轮询
 
 视图环的选中状态住在 ui-conversation 那个包私有的 store 里，外面没有可调的接口，点它的
@@ -113,6 +116,54 @@ blank），实测第二格连上了一个空白会话，而 hero 相位下页头
 
 改成 MutationObserver 盯 DOM，页签一出现就选，**选中一次即 disconnect**——之后用户手点
 页签不会被抢回去。
+
+## 跟随会话：两条链，别搞混
+
+「左边点到哪个会话，右边几格跟着切」这件事有**两条完全不同的链**，收方不同、载荷不同、
+连通道都不同。混着看会得出「外壳广播一下不就完了」这种错结论——外壳广播的是 cwd，
+原生格要的是会话 id，而且外壳根本没有替某一格选会话的接口。
+
+| | 收方 | 通道 | 载荷 |
+|---|---|---|---|
+| **原生格** | 对话 / 轨迹 / 输入框 / 工具详情…（本包裁出来的） | `localStorage` + `storage` 事件 | 会话 id（或子代理地址） |
+| **第三方窗格** | files / git / 星轨 / 图（自制页面） | 外壳转播 postMessage | cwd（文件夹） |
+
+### 原生格：盯 `localStorage['dsh.sessions.current']`
+
+宿主把「当前会话选择」整值 JSON 持久化在这个键上，形如 `{"sessionId":"session-…"}`；
+当前是子代理会话时多一个 `subagentAddress`（`{ parentSessionId, childSessionId, mode }`）。
+工作台里每一格都是同源 iframe，**共享同一份 localStorage**——会话列表格里点一下会话，
+宿主写这个键，别的格子的 window 就收到 `storage` 事件。
+
+于是原生格这一侧只有一条规则：`storage` 事件的 `key` 是它，就照着新值切。带
+`subagentAddress` 的走 `ctx.sessions.openSubagent(address)`——子代理会话只能靠「父 + 子」
+这对地址打开，拿子会话 id 走 `open` 打不到那个视图；其余走 `ctx.sessions.open(sessionId)`。
+
+三条**静默跳过**（都不是错，报出来只会刷屏）：解析不出来 / 没有 sessionId、id 不在自己
+的 `snapshot.byId` 里、已经就是 `snapshot.current`。
+
+两条 `storage` 事件自带的性质正好帮了忙，不必自己防：
+
+- **只在别的 window 上触发**——写这个键的那一格自己收不到，不会自己跟自己打转。所以
+  会话列表格也照挂这个监听，无害
+- **写入同值不触发**——宿主重复写同一个选择不会激起一轮切换
+
+监听走 `ctx.effect` 注册，插件卸载 / 热重载时跟着摘掉，否则新旧两份一起响应同一个事件。
+
+**不裁的那两种不挂**：`contract` 自检要在一个稳定的 DOM 上逐条验形状，中途换会话只会把
+它搅乱；`full` 本来就是完整界面、有自己的会话列表可点。
+
+### 第三方窗格：外壳转播 cwd
+
+会话列表格（`?pane=sidebar`）把 `{ sessionId, cwd, title }` 报给外壳
+（`panes:current-session`），外壳登记服务端白名单后广播 `panes:set-workspace`。第三方
+窗格不在 DSH runtime 里、没有 `ctx.sessions` 可用，这份转播是它们唯一能拿到「当前文件夹」
+的通道。消费方那一侧的规范在 `docs/base/custom-pane.md`。
+
+**这条上报必须去重。** 它挂的是 `sessions.list.subscribe`，而那个列表任何一点动静都会
+通知（标题变了、某个会话在跑、子代理目录刷新…）——实测 17 秒抓到二十几条一模一样的
+消息，外壳每条都要 POST 一次白名单再广播一轮。判据就是真正有意义的那两个字段：
+`sessionId` + `cwd` 跟上次一样就不发。
 
 ## 侧栏不归工作台管
 
