@@ -983,7 +983,7 @@ describe("client bundle", () => {
   // 格子里的 iframe 标题还是「DeepSeek Harness」，等十几秒都不变，去左栏点一下别的会话才
   // 跟上。根因是 installSkipHero 见到持久化里有可用选择就直接 settled 让位给宿主，可宿主的
   // 启动选择只连**空白**会话、从不恢复持久化的那一个——两边都以为对方会开，谁都没开。
-  it("持久化指着一个非空会话、当前却是空白 → 这一格自己 open 它，不指望宿主恢复", () => {
+  it("持久化指着的会话在列表里 → 这一格自己 open 它，不指望宿主恢复", () => {
     const wired = wiredWindow({ [SELECTION_KEY]: JSON.stringify({ sessionId: "s2" }) });
     const registered = loadBundle("?pane=chat", false, wired.extra);
     const exports = registered?.factory(fakeHostRequire) ?? {};
@@ -1000,6 +1000,44 @@ describe("client bundle", () => {
     // 只开一次：列表再动也不该重放
     spy.notify();
     expect(spy.opened).toEqual(["s2"]);
+  });
+
+  // 实测的分岔：在工作台里已经进了空白「新会话」的状态下按「＋」临时加一格 trajectory，
+  // 它落在了最近那个非空会话上——人没做过任何选择，界面自己分了岔。老判据是
+  // 「持久化指着空白会话就当不可用、另挑最近非空的」，那是 hero 相位还没法用的年代定的；
+  // 现在三种格在 hero 下各有自己的画法，**跟随一致性比跳过 hero 重要**。
+  it("持久化指着一个空白会话、且它在列表里 → 照样开它，不去挑最近那个非空的", () => {
+    const wired = wiredWindow({ [SELECTION_KEY]: JSON.stringify({ sessionId: "blank1" }) });
+    const registered = loadBundle("?pane=trajectory", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      // blank1 是用户刚新建的那个空白会话，a2 是最近一个有内容的——老判据会去开 a2
+      ids: ["blank1", "a2"],
+      byId: { blank1: { blank: true }, a2: { blank: false } },
+      // 这一格自己的启动选择连的是另一个空白会话
+      current: "other",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    expect(spy.opened).toEqual(["blank1"]);
+
+    spy.notify();
+    expect(spy.opened).toEqual(["blank1"]);
+  });
+
+  // 兜底那条还在：持久化不可用（这里是 id 不在自己的列表里）才轮到「挑最近一个非空会话」
+  it("持久化的 id 不在列表里 → 才回到「挑最近一个非空会话」", () => {
+    const wired = wiredWindow({ [SELECTION_KEY]: JSON.stringify({ sessionId: "查无此会话" }) });
+    const registered = loadBundle("?pane=chat", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["blank1", "a2"],
+      byId: { blank1: { blank: true }, a2: { blank: false } },
+      current: "blank1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    expect(spy.opened).toEqual(["a2"]);
   });
 
   it("带 subagentAddress 的选择走 openSubagent——子会话 id 用 open 打不开那个视图", () => {
