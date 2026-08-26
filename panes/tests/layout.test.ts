@@ -11,19 +11,26 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { dropInto, findNode, makeLeaf, removeTab } from "../panes/layout.js";
+import {
+  dropInto,
+  findNode,
+  isEmptyTree,
+  makeLeaf,
+  normalizeLoaded,
+  removeTab,
+} from "../panes/layout.js";
 
 /** 一个标签 */
 interface Tab {
   id: string;
   kind: string;
 }
-/** 一格：装着若干标签 */
+/** 一格：装着若干标签。**空了的时候 `active` 是 null**，不留一个指向幽灵的 id */
 interface Leaf {
   id: string;
   type: "leaf";
   tabs: Tab[];
-  active: string;
+  active: string | null;
 }
 /** 一次分割 */
 interface Split {
@@ -255,5 +262,74 @@ describe("布局树", () => {
     expect(leaf.tabs.length).toBe(2);
     expect(leaf.active).toBe(leaf.tabs[1]?.id); // 原位置那个补上来
     expect(findNode(tree, leaf.id)).toBe(leaf);
+  });
+
+  // 实测撞出来的那条：把标签关光之后存档成 {"tabs":[],"active":"n1"}——active 指着一个
+  // 已经不存在的标签。它不当场报错，只是让存档里躺着一句谎话，下次加载、下次拖拽、
+  // 下次存档一路传下去。
+  it("关光最后一个标签：根叶子留着，tabs 为空、active 置 null", () => {
+    const nextId = ids();
+    const tree = leafWith(nextId, "chat") as Node;
+    const leaf = tree as Leaf;
+    const only = leaf.tabs[0] as Tab;
+
+    expect(removeTab(tree, leaf.id, only.id)).toBe(true);
+
+    // 根换不掉（detachLeaf 对根返回 false），所以树还在——这是**空态**，不是残局
+    expect(tree.type).toBe("leaf");
+    expect(leaf.tabs).toEqual([]);
+    expect(leaf.active).toBeNull();
+    expect(isEmptyTree(tree)).toBe(true);
+  });
+
+  it("非根的格子关空了照旧整格摘掉，不留空叶子", () => {
+    const nextId = ids();
+    const left = leafWith(nextId, "chat") as Node;
+    const right = leafWith(nextId, "files") as Node;
+    const tree: Node = { id: "root", type: "split", dir: "row", ratio: 0.5, a: left, b: right };
+
+    removeTab(tree, (right as Leaf).id, (right as Leaf).tabs[0]?.id ?? "");
+
+    expect(leaves(tree).length).toBe(1);
+    expect(leaves(tree).every((one) => one.tabs.length > 0)).toBe(true);
+    expect(isEmptyTree(tree)).toBe(false);
+  });
+
+  it("isEmptyTree 只认「根就是空叶子」，有标签的树与分割树都不算", () => {
+    const nextId = ids();
+    expect(isEmptyTree(leafWith(nextId, "chat") as Node)).toBe(false);
+    const split: Node = {
+      id: "root",
+      type: "split",
+      dir: "row",
+      ratio: 0.5,
+      a: leafWith(nextId, "chat") as Node,
+      b: leafWith(nextId, "files") as Node,
+    };
+    expect(isEmptyTree(split)).toBe(false);
+    // 认不出形状的一律当空态：调用方照着空态画，总比对着白屏强
+    expect(isEmptyTree(null as unknown as Node)).toBe(true);
+  });
+
+  // 存档是会活很久的东西：修好产出侧不管存量，老档案里那个幽灵 id 会一路传下去
+  it("normalizeLoaded 把老存档里空叶子的幽灵 active 收成 null", () => {
+    const stale: Node = { id: "n2", type: "leaf", tabs: [], active: "n1" };
+    const fixed = normalizeLoaded(stale) as Leaf;
+    // 原地改、返回同一棵树（外壳到处拿着这个引用）
+    expect(fixed).toBe(stale);
+    expect(fixed.active).toBeNull();
+  });
+
+  it("normalizeLoaded 递归进分割树，且不动有标签那些格子的 active", () => {
+    const nextId = ids();
+    const healthy = leafWith(nextId, "chat", "trajectory") as Leaf;
+    healthy.active = healthy.tabs[1]?.id ?? null;
+    const stale: Leaf = { id: "n9", type: "leaf", tabs: [], active: "查无此标签" };
+    const tree: Node = { id: "root", type: "split", dir: "col", ratio: 0.4, a: healthy, b: stale };
+
+    normalizeLoaded(tree);
+
+    expect(stale.active).toBeNull();
+    expect(healthy.active).toBe(healthy.tabs[1]?.id);
   });
 });

@@ -20,12 +20,16 @@
  * 树的形状：
  *
  * ```text
- * leaf : { id, type: "leaf", tabs: [{ id, kind }], active: <tabId> }
+ * leaf : { id, type: "leaf", tabs: [{ id, kind }], active: <tabId> | null }
  * split: { id, type: "split", dir: "row" | "col", ratio, a, b }
  * ```
  *
+ * `active` **只在这一格空着的时候是 null**，别的时候必是 `tabs` 里某个标签的 id。空叶子
+ * 只会出现在根上（`removeTab` 摘空一个有父节点的叶子时当场把它摘掉了，只有根摘不掉），
+ * 那就是工作台的**空态**——调用方照着它画一句「还没有窗格」加一个添加入口。
+ *
  * @typedef {{ id: string, kind: string }} PaneTab
- * @typedef {{ id: string, type: "leaf", tabs: PaneTab[], active: string }} PaneLeaf
+ * @typedef {{ id: string, type: "leaf", tabs: PaneTab[], active: string | null }} PaneLeaf
  * @typedef {{ id: string, type: "split", dir: "row" | "col", ratio: number,
  *             a: PaneNode, b: PaneNode }} PaneSplit
  * @typedef {PaneLeaf | PaneSplit} PaneNode
@@ -133,6 +137,12 @@ export function detachLeaf(tree, id) {
  * 摘空了**不**顺手摘叶子：调用方可能正要把这个标签放回同一棵树的别处，那时候源叶子
  * 还得留着当落点。空不空由调用方最后收尾。
  *
+ * **摘空之后 `active` 置 null，不留一个指向已不存在的标签的 id。** 老写法是「还有标签
+ * 才改 active」，于是摘空时那个 id 原封不动留在树上——存档里就出现了
+ * `{"tabs":[],"active":"n1"}` 这种自相矛盾的形状。它不会当场报错，只会让下游每一处
+ * 「这个标签是激活的吗」都对着一个幽灵 id 比对；真正的坏处是**存档里的谎话会活很久**，
+ * 下次加载、下次拖拽、下次存档一路传下去。空叶子的 active 就该是 null。
+ *
  * @param {PaneNode} tree 根
  * @param {string} leafId 源格子
  * @param {string} tabId 源标签
@@ -144,14 +154,24 @@ export function takeTab(tree, leafId, tabId) {
   const index = leaf.tabs.findIndex((one) => one.id === tabId);
   if (index < 0) return null;
   const [tab] = leaf.tabs.splice(index, 1);
-  if (leaf.active === tabId && leaf.tabs.length > 0) {
-    leaf.active = leaf.tabs[Math.min(index, leaf.tabs.length - 1)].id;
+  if (leaf.active === tabId) {
+    leaf.active = leaf.tabs.length > 0 ? leaf.tabs[Math.min(index, leaf.tabs.length - 1)].id : null;
   }
   return { tab, tabs: leaf.tabs };
 }
 
 /**
  * 关掉一个标签；关空了就把整格也摘掉。**这条只给「点 ×」用**，移动标签走 `dropInto`。
+ *
+ * ## 关光最后一个标签会剩下什么
+ *
+ * **一个 `tabs` 为空、`active` 为 null 的根叶子**——树永远至少有一个节点（根换不掉，
+ * 见 `detachLeaf`）。这不是残局，是**空态**：调用方该照着它画一句「还没有窗格」加一个
+ * 添加入口，而不是当成「没有格子可画」直接留白。
+ *
+ * 那次实测的白屏就是这么来的：树是空叶子、外壳照着「有几个叶子画几个框」的老路走，
+ * 一个框都没画，于是整块 stage 一片空白——没有格子、没有提示、连「＋」都不在，用户
+ * 没有任何出路，只能去清 localStorage。**能把自己走进死路的界面，是最贵的那种 bug。**
  *
  * @param {PaneNode} tree 根
  * @param {string} leafId 哪一格
@@ -163,6 +183,47 @@ export function removeTab(tree, leafId, tabId) {
   if (taken === null) return false;
   if (taken.tabs.length === 0) detachLeaf(tree, leafId);
   return true;
+}
+
+/**
+ * 这棵树此刻是不是**空态**：根就是一个没有标签的叶子。
+ *
+ * 只认根——别处的空叶子不会出现：`removeTab` 摘空一个有父节点的叶子时当场把它摘掉了，
+ * 只有根摘不掉（`detachLeaf` 对根返回 false）。真遇上一棵手改坏的存档在中间藏了空叶子，
+ * 那一格会画成一个空框加一个「＋」，照样有出路，不必在这里兜。
+ *
+ * @param {PaneNode} node 根
+ * @returns {boolean} 空态为 true
+ */
+export function isEmptyTree(node) {
+  if (node === null || typeof node !== "object") return true;
+  return node.type === "leaf" && Array.isArray(node.tabs) && node.tabs.length === 0;
+}
+
+/**
+ * 把一棵**从存档里读回来的**树按当下的不变式收拾一遍，原地改。
+ *
+ * 现在只有一条：空叶子的 `active` 必须是 null。存档是会活很久的东西——`takeTab` 那条修好
+ * 之前写下的档案里躺着 `{"tabs":[],"active":"n1"}`，光修产出侧不管存量，那些老档案会把
+ * 幽灵 id 一路带到将来每一次拖拽与存档里。加载时收一次，存量自己就收敛了。
+ *
+ * **不做「修复损坏的树」这种事**：形状认不出来的存档由调用方整份丢掉、重开默认布局，
+ * 那比在这里猜用户原本想要什么诚实。
+ *
+ * @param {PaneNode} node 根
+ * @returns {PaneNode} 同一棵树（原地改过）
+ */
+export function normalizeLoaded(node) {
+  if (node === null || typeof node !== "object") return node;
+  if (node.type === "leaf") {
+    if (Array.isArray(node.tabs) && node.tabs.length === 0) node.active = null;
+    return node;
+  }
+  if (node.type === "split") {
+    normalizeLoaded(node.a);
+    normalizeLoaded(node.b);
+  }
+  return node;
 }
 
 /**
