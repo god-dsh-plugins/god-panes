@@ -39,8 +39,9 @@
  *   **组件形态不走这条**——它的 cwd 是 props，直接就有
  *
  * 直接开 `/` 的人只多两件事：侧栏底部一个「窗格工作台」按钮（原地切到
- * `/?pane=workbench`，工作台里同一枚钮切回 `/`），以及「对话 / 轨迹」旁边那排第三方
- * 业务页签。除此之外不受任何影响，没有 `?pane=` 参数就不裁任何东西。
+ * `/?pane=workbench`；工作台里是同一枚钮，那边**改叫「标准界面」**、配一枚跟四宫格成对的
+ * 「一整块」图标、切回 `/`），以及「对话 / 轨迹」旁边那排第三方业务页签。除此之外不受
+ * 任何影响，没有 `?pane=` 参数就不裁任何东西。
  *
  * 这个文件是手写的模块表条目，不经打包器：`require` 由宿主传入，拿到的是宿主内建的模块
  * （React 就是这么来的），**不是 Node 的 require，也不能靠 npm 补依赖**。
@@ -295,6 +296,28 @@ window.__ModuleLoader__.load({
       h("rect", { x: 9, y: 1.6, width: 5.4, height: 5.4, rx: 1.2, stroke: "currentColor", strokeWidth: 1.2 }),
       h("rect", { x: 1.6, y: 9, width: 5.4, height: 5.4, rx: 1.2, stroke: "currentColor", strokeWidth: 1.2 }),
       h("rect", { x: 9, y: 9, width: 5.4, height: 5.4, rx: 1.2, stroke: "currentColor", strokeWidth: 1.2 }),
+    );
+
+    /**
+     * 「标准界面」的 16×16 图标，跟 `ICON_PANES` **成对**：四宫格合成一整块，里面一条对话流。
+     *
+     * 宿主那 62 枚 `Icon*` 里没有贴切的——`IconFullscreenOutline16` 的两支箭头朝外，说的是
+     * 「进全屏」，方向正好反了；`IconChevronLeftOutline14` 只是个光秃秃的「返回」，不说明
+     * 回到哪儿；`IconQueueOutline14` / `IconChecklistOutline14` 那几枚是「列表」不是「界面」。
+     * 自画这一枚用的是跟 `ICON_PANES` 完全一样的几何（同 viewBox、同 rx、同 1.2 描边、
+     * 同 `currentColor`），为的是**两枚能对读**：收成 56px 轨只剩图标时，一眼看出「四格」
+     * 与「一整块」是同一件事的两头。
+     */
+    const ICON_STANDARD = h(
+      "svg",
+      { viewBox: "0 0 16 16", width: 16, height: 16, fill: "none", "aria-hidden": "true" },
+      h("rect", { x: 1.6, y: 1.6, width: 12.8, height: 12.8, rx: 1.2, stroke: "currentColor", strokeWidth: 1.2 }),
+      h("path", {
+        d: "M4.8 6.4h6.4M4.8 9.6h4",
+        stroke: "currentColor",
+        strokeWidth: 1.2,
+        strokeLinecap: "round",
+      }),
     );
 
     /** ＋ 的 16×16 图标，同款尺寸。 */
@@ -897,24 +920,37 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
       window.location.href = inWorkbench ? "/" : WORKBENCH_URL;
     }
 
+    /** 这枚钮在两种模式下的名字。按钮文字、注册的 `label`、门禁引的都是这两句 */
+    const MODE_LABEL_WORKBENCH = "窗格工作台";
+    const MODE_LABEL_STANDARD = "标准界面";
+
     /**
      * 模式切换按钮：胶囊形（像官方「标准模式 / 设置」），展开时带文字、收起成 56px 轨
-     * 时只剩 16×16 窗格图标。
+     * 时只剩 16×16 图标。
      *
-     * @param {{ wide?: boolean }} props
+     * **名字跟着模式走。** 两页挂的是同一枚钮，可它在两页上说的不是同一句话：工作台页上
+     * 它干的事是切回 `/`，还写着「窗格工作台」就成了指着自己已经在的地方——用户当场看出来
+     * 的正是这一处。所以工作台页写「标准界面」、配那枚跟四宫格成对的「一整块」图标。
+     *
+     * 判据是 props 里的 `inWorkbench`（注册那一刻按 `paneKind` 定好塞进来的），**不是现读
+     * `location`**：这枚组件要能被门禁当纯函数直接调，读全局地址就得为它造一个假 window，
+     * 而「这一页是哪种模式」在 `apply` 里早就判过一次了，没有第二个说法。
+     *
+     * @param {{ wide?: boolean, inWorkbench?: boolean }} props
      */
-    function PanesModeToggle({ wide }) {
+    function PanesModeToggle({ wide, inWorkbench }) {
+      const back = inWorkbench === true;
+      const icon = back ? ICON_STANDARD : ICON_PANES;
+      const label = back ? MODE_LABEL_STANDARD : MODE_LABEL_WORKBENCH;
       return h(
         "button",
         {
           type: "button",
           className: wide === true ? "panes-mode" : "panes-mode panes-mode-icon",
-          title: "切换到窗格工作台",
+          title: back ? "切回标准界面" : "切换到窗格工作台",
           onClick: toggleMode,
         },
-        wide === true
-          ? [ICON_PANES, h("span", { className: "panes-mode-label" }, "窗格工作台")]
-          : ICON_PANES,
+        wide === true ? [icon, h("span", { className: "panes-mode-label" }, label)] : icon,
       );
     }
 
@@ -949,16 +985,19 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
     /**
      * 往侧栏底部塞入口：模式切换恒有，「＋」只有工作台页才给。
      *
-     * 两种页面挂的是同一枚模式切换钮，方向由 `toggleMode` 按 `?pane=` 现判。
+     * 两种页面挂的是同一枚模式切换钮，去哪一页由 `toggleMode` 按 `?pane=` 现判；**名字与
+     * 图标则在注册这一刻就定死**（`inWorkbench` 塞进 props），见 `PanesModeToggle`。
      *
      * **普通界面不给「＋」**：那里的入口是「对话 / 轨迹」旁边那排第三方业务页签
      * （`registerNativeViews` 注册的），点页签就切，比先开弹窗再选一次少一步；而且那一页
      * 根本没有画布来接这条信号。
      *
+     * 一个参数管两件事，因为它们本来就是同一条判据：这一页是不是工作台。
+     *
      * @param {any} ctx 客户端根上下文
-     * @param {boolean} withPicker 要不要连「＋」一起挂（只有工作台页给 true）
+     * @param {boolean} inWorkbench 这一页是不是工作台（决定钮叫什么、以及给不给「＋」）
      */
-    function registerFooterBar(ctx, withPicker) {
+    function registerFooterBar(ctx, inWorkbench) {
       // footer 那条座的语义是「Settings 旁边」，容器天生 flex-direction: row。翻成竖排
       // 跟设置对齐；侧栏折叠成 56px 轨时居中成一列，跟顶部那排 36×36 控制钮一致。
       const style = document.createElement("style");
@@ -979,12 +1018,18 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       ctx.slots.inject("sidebar.footer.action", () => {
         const off = [
           ctx.slots.register(
-            { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
-            PanesModeToggle,
+            {
+              name: "sidebar.footer.action",
+              id: "panes-mode",
+              order: 5,
+              // label 是无障碍名、也是侧栏收成轨时的名字：跟按钮上那行字必须是同一句
+              label: () => (inWorkbench === true ? MODE_LABEL_STANDARD : MODE_LABEL_WORKBENCH),
+            },
+            (props) => h(PanesModeToggle, { ...props, inWorkbench: inWorkbench === true }),
           ),
         ];
         // order 4：排在模式切换之前。「先挑要开什么，再决定去哪一页」是自然的读法
-        if (withPicker === true) {
+        if (inWorkbench === true) {
           off.push(
             ctx.slots.register(
               { name: "sidebar.footer.action", id: "panes-open-kinds", order: 4, label: () => "打开其他服务" },
@@ -3627,8 +3672,8 @@ div.pw-pick-modal { width: min(520px, calc(100vw - 40px)); }
       });
 
       if (paneKind === WORKBENCH_KIND) {
-        // 工作台页：左边就是原生侧栏本体，底栏挂模式切换钮（这回是切回普通界面）
-        // 与全页唯一那枚「＋ 打开其他服务」
+        // 工作台页：左边就是原生侧栏本体，底栏挂模式切换钮（这一页它叫「标准界面」、
+        // 切回 `/`）与全页唯一那枚「＋ 打开其他服务」
         registerFooterBar(ctx, true);
         installWorkbench(ctx);
         return;

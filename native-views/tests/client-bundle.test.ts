@@ -780,10 +780,14 @@ describe("client bundle", () => {
       };
     };
     const exports = registered?.factory(hostRequire) ?? {};
-    type ModeComponent = (args: { wide?: boolean }) => { props: { onClick?: () => void } };
+    interface Rendered {
+      type: (props: unknown) => { props: { onClick?: () => void } };
+      props: Record<string, unknown>;
+    }
+    type ModeComponent = (args: { wide?: boolean }) => Rendered;
     // 用盒子对象装渲染结果，不走 let 变量：TS 对「闭包里赋值 + 外面读」的 let 变量
     // 会把控制流收窄成 never，盒子属性的类型则永远是声明的那份
-    const box: { rendered: { props: { onClick?: () => void } } | null } = { rendered: null };
+    const box: { rendered: Rendered | null } = { rendered: null };
     const ctx = {
       slots: {
         inject: (_name: string, factory: () => unknown[]): void => {
@@ -808,7 +812,10 @@ describe("client bundle", () => {
       },
     };
     (exports["apply"] as (ctx: unknown) => void)(ctx);
-    const onClick = box.rendered?.props.onClick;
+    // 注册进去的是一层**绑好 `inWorkbench` 的包装**（名字与图标在注册那一刻就定了，
+    // 不现读 location），再调一次才是按钮本体
+    const outer = box.rendered;
+    const onClick = outer === null ? undefined : outer.type(outer.props).props.onClick;
     expect(typeof onClick).toBe("function");
 
     onClick?.();
@@ -1868,6 +1875,102 @@ describe("icon 三种形状：宿主图标名 / React 元素 / 字符串", () =>
     const { resolveIcon } = loadInternals(recordingHostRequire);
     const rendered = resolveIcon({ host: "IconSparkle16" }, 14) as { type: unknown };
     expect(rendered.type).toBe("svg");
+  });
+});
+
+// 用户当场看出来的那一处：工作台页左下角那枚钮仍写着「窗格工作台」，可它在这一页干的事
+// 是切回 `/`——一枚指着自己已经在的地方的钮。名字得跟着模式走。
+describe("模式切换钮的名字跟着模式走", () => {
+  interface El {
+    type: unknown;
+    props: Record<string, unknown>;
+    children: unknown[];
+  }
+  /**
+   * 把 `sidebar.footer.action` 里那枚 panes-mode **按真实链路**渲染出来：走一遍 apply、
+   * 拿到注册的 spec 与组件，再把组件当纯函数调（展开态，带文字）。
+   *
+   * 走链路而不是直接调 `PanesModeToggle`，为的是连「注册那一刻塞进去的 `inWorkbench`」
+   * 一起验上——名字判错的那一半正是在这里定的。
+   */
+  const modeButton = (search: string): { spec: Record<string, unknown>; el: El } => {
+    const registered = loadBundle(search, false, {}, { head: { appendChild: (): void => {} } });
+    const exports = registered?.factory(recordingHostRequire) ?? {};
+    const box: {
+      spec: Record<string, unknown> | null;
+      comp: ((props: unknown) => unknown) | null;
+    } = { spec: null, comp: null };
+    const ctx = {
+      slots: {
+        inject: (_name: string, factory: () => unknown): void => {
+          factory();
+        },
+        register: (
+          spec: Record<string, unknown>,
+          comp: (props: unknown) => unknown,
+        ): (() => void) => {
+          if (spec["id"] === "panes-mode") {
+            box.spec = spec;
+            box.comp = comp;
+          }
+          return (): void => {};
+        },
+      },
+      inject: (): void => {},
+      sessions: {
+        list: {
+          getSnapshot: (): unknown => ({ byId: {}, ids: [], current: null }),
+          subscribe: (): (() => void) => (): void => {},
+        },
+        open: (): void => {},
+        openSubagent: (): void => {},
+      },
+      layout: { openDetails: (): void => {} },
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
+    };
+    (exports["apply"] as (c: unknown) => void)(ctx);
+    const spec = box.spec;
+    const comp = box.comp;
+    if (spec === null || comp === null) throw new Error(`${search} 这一页没注册 panes-mode`);
+    // 注册进去的是一层绑好 inWorkbench 的包装，再调一次才是按钮本体
+    const outer = comp({ wide: true }) as El;
+    const inner = (outer.type as (props: unknown) => unknown)(outer.props) as El;
+    return { spec, el: inner };
+  };
+  /** 按钮里那行文字（收起成轨时不渲染它，所以只在展开态取） */
+  const labelOf = (el: El): string => {
+    const kids = (el.children[0] ?? []) as unknown[];
+    const span = kids.find(
+      (one) => (one as El)?.props?.["className"] === "panes-mode-label",
+    ) as El | undefined;
+    return String(span?.children.join("") ?? "");
+  };
+  const iconOf = (el: El): unknown => ((el.children[0] ?? []) as unknown[])[0];
+
+  it("工作台页：写「标准界面」，title 说切回哪儿", () => {
+    const { spec, el } = modeButton("?pane=workbench");
+    expect(labelOf(el)).toBe("标准界面");
+    expect(String(el.props["title"])).toContain("标准");
+    // label 是无障碍名、也是侧栏收成轨时的名字，跟按钮上那行字必须是同一句
+    expect((spec["label"] as () => string)()).toBe("标准界面");
+  });
+
+  it("裸页面：照旧写「窗格工作台」", () => {
+    const { spec, el } = modeButton("");
+    expect(labelOf(el)).toBe("窗格工作台");
+    expect(String(el.props["title"])).toContain("窗格工作台");
+    expect((spec["label"] as () => string)()).toBe("窗格工作台");
+  });
+
+  // 收成 56px 轨之后只剩图标，两页要还是同一枚就等于没改——那时文字一个字都不在了。
+  it("两种模式的图标不是同一枚", () => {
+    const workbench = iconOf(modeButton("?pane=workbench").el);
+    const bare = iconOf(modeButton("").el);
+    expect(workbench).toBeDefined();
+    expect(bare).toBeDefined();
+    expect(workbench).not.toEqual(bare);
   });
 });
 
