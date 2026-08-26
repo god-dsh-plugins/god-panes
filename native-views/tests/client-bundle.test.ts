@@ -121,6 +121,12 @@ interface WorkbenchInternals {
     nudge: number,
   ) => { left: number; top: number };
   paneSrc: (src: string, instanceKey: string) => string;
+  computeLayout: (
+    node: unknown,
+    rect: { x: number; y: number; w: number; h: number },
+    panes: { node: { id: string }; rect: { x: number; y: number; w: number; h: number } }[],
+    dividers: { dir: string; rect: { x: number; y: number; w: number; h: number } }[],
+  ) => void;
   readLayout: (layoutApi: unknown) => { seed: number; tree: Record<string, unknown> } | null;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
   pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
@@ -1645,6 +1651,86 @@ describe("窗格不在了：画占位，不是白格", () => {
     });
     const text = (rendered as unknown as { children: unknown[] }).children.join("");
     expect(text).toContain("还没有任何插件注册窗格");
+  });
+});
+
+describe("格子贴紧：分割线骑在交界上，不从两格之间扣一条带", () => {
+  /** 一棵最小的 split 树 */
+  const split = (dir: string, ratio: number): Record<string, unknown> => ({
+    id: "n1",
+    type: "split",
+    dir,
+    ratio,
+    a: { id: "a", type: "leaf", tabs: [], active: null },
+    b: { id: "b", type: "leaf", tabs: [], active: null },
+  });
+
+  type Rect = { x: number; y: number; w: number; h: number };
+  const run = (
+    tree: Record<string, unknown>,
+    box: Rect,
+  ): {
+    panes: { node: { id: string }; rect: Rect }[];
+    dividers: { dir: string; rect: Rect }[];
+  } => {
+    const { computeLayout } = loadInternals();
+    const panes: { node: { id: string }; rect: Rect }[] = [];
+    const dividers: { dir: string; rect: Rect }[] = [];
+    computeLayout(tree, box, panes, dividers);
+    return { panes, dividers };
+  };
+
+  // 老写法把 DIVIDER=6 当实占宽度从两格之间扣掉，两格背景不一样时（星轨那种深蓝画布挨着
+  // 对话格）中间就露出一条 6px 的底色带——那不是设计，是布局翻译多算了一步。
+  it("横向：a 的右沿就是 b 的左沿，整块地分干净", () => {
+    const { panes, dividers } = run(split("row", 0.5), { x: 0, y: 0, w: 1000, h: 600 });
+    const [a, b] = panes;
+    expect(a?.node.id).toBe("a");
+    expect(b?.node.id).toBe("b");
+    expect((a?.rect.x ?? 0) + (a?.rect.w ?? 0)).toBe(b?.rect.x);
+    // 拖到 0.5 两格等宽，且加起来正好是整块地
+    expect(a?.rect.w).toBe(500);
+    expect(b?.rect.w).toBe(500);
+    expect((a?.rect.w ?? 0) + (b?.rect.w ?? 0)).toBe(1000);
+
+    // 热区骑在交界上：各吃 3px，宽度仍是 DIVIDER
+    const d = dividers[0];
+    expect(d?.dir).toBe("row");
+    expect(d?.rect.x).toBe(500 - 3);
+    expect(d?.rect.w).toBe(6);
+    expect(d?.rect.h).toBe(600);
+  });
+
+  it("纵向同理：a 的下沿就是 b 的上沿", () => {
+    const { panes, dividers } = run(split("col", 0.25), { x: 0, y: 0, w: 800, h: 400 });
+    const [a, b] = panes;
+    expect((a?.rect.y ?? 0) + (a?.rect.h ?? 0)).toBe(b?.rect.y);
+    expect(a?.rect.h).toBe(100);
+    expect(b?.rect.h).toBe(300);
+    const d = dividers[0];
+    expect(d?.dir).toBe("col");
+    expect(d?.rect.y).toBe(100 - 3);
+    expect(d?.rect.h).toBe(6);
+    expect(d?.rect.w).toBe(800);
+  });
+
+  it("带偏移的容器里也贴紧（嵌套 split 就是这么落进来的）", () => {
+    const { panes, dividers } = run(split("row", 0.4), { x: 120, y: 40, w: 500, h: 300 });
+    const [a, b] = panes;
+    expect(a?.rect.x).toBe(120);
+    expect(a?.rect.w).toBe(200);
+    expect(b?.rect.x).toBe(320);
+    expect(b?.rect.w).toBe(300);
+    expect(dividers[0]?.rect.x).toBe(317);
+  });
+
+  it("ratio 换算前后一致：拖到哪儿，交界就在哪儿", () => {
+    for (const ratio of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const { panes, dividers } = run(split("row", ratio), { x: 0, y: 0, w: 1000, h: 600 });
+      const seam = (panes[0]?.rect.w ?? 0);
+      expect(Math.abs(seam - 1000 * ratio)).toBeLessThanOrEqual(1);
+      expect(dividers[0]?.rect.x).toBe(seam - 3);
+    }
   });
 });
 

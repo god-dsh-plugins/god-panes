@@ -1703,18 +1703,24 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         return;
       }
       const horizontal = node.dir === "row";
-      const span = (horizontal ? rect.w : rect.h) - DIVIDER;
+      // **span 不扣 DIVIDER**：两格边对边贴住，交界就是那条分割位置。老写法把 6px 当成
+      // 实占宽度从两格之间扣掉，两格背景不一样时（星轨那种深蓝画布挨着对话格）中间就露出
+      // 一条 6px 的底色带——那不是设计，是布局翻译多算了一步。热区改成**骑**在交界上，
+      // 各吃 3px（它 z-index 在内容层之上，压住的是两格各自最边上那三像素）。
+      const span = horizontal ? rect.w : rect.h;
       const first = Math.max(0, span * node.ratio);
       const second = Math.max(0, span - first);
       // own = 这个 split 自己占的矩形，分割线拖拽要用它换算比例
       if (horizontal) {
+        const seam = rect.x + first;
         computeLayout(node.a, { x: rect.x, y: rect.y, w: first, h: rect.h }, panes, dividers);
-        dividers.push({ node, dir: "row", own: rect, rect: { x: rect.x + first, y: rect.y, w: DIVIDER, h: rect.h } });
-        computeLayout(node.b, { x: rect.x + first + DIVIDER, y: rect.y, w: second, h: rect.h }, panes, dividers);
+        dividers.push({ node, dir: "row", own: rect, rect: { x: seam - DIVIDER / 2, y: rect.y, w: DIVIDER, h: rect.h } });
+        computeLayout(node.b, { x: seam, y: rect.y, w: second, h: rect.h }, panes, dividers);
       } else {
+        const seam = rect.y + first;
         computeLayout(node.a, { x: rect.x, y: rect.y, w: rect.w, h: first }, panes, dividers);
-        dividers.push({ node, dir: "col", own: rect, rect: { x: rect.x, y: rect.y + first, w: rect.w, h: DIVIDER } });
-        computeLayout(node.b, { x: rect.x, y: rect.y + first + DIVIDER, w: rect.w, h: second }, panes, dividers);
+        dividers.push({ node, dir: "col", own: rect, rect: { x: rect.x, y: seam - DIVIDER / 2, w: rect.w, h: DIVIDER } });
+        computeLayout(node.b, { x: rect.x, y: seam, w: rect.w, h: second }, panes, dividers);
       }
     }
 
@@ -1940,9 +1946,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 /* 拖拽时盖住内容层，否则指针事件被 iframe 吞掉、拖到一半就断线 */
 .pw-shield { position: absolute; inset: 0; z-index: 5; }
 /* ── 分割线 ────────────────────────────────────────────────────────────────
-   元素本身是 ${DIVIDER}px 的**透明**热区（宽度跟布局计算共用 DIVIDER 那个常量），视觉
-   那根线由 ::before 画。老写法是 hover 时把整个 6px 热区刷成实心强调色——那是一根粗
-   棒子，不是一道缝。 */
+   两格**边对边贴住**，交界就是分割位置；这个元素是 ${DIVIDER}px 的**透明**热区，骑在交界
+   上、各吃 3px（不占地方，见 computeLayout 那段）。视觉那根线由 ::before 画在热区内
+   left: 3px——正是交界那一像素。老写法是 hover 时把整个 6px 热区刷成实心强调色，那是一根
+   粗棒子，不是一道缝。 */
 .pw-divider { position: absolute; z-index: 6; background: transparent; }
 .pw-divider.is-row { cursor: col-resize; }
 .pw-divider.is-col { cursor: row-resize; }
@@ -1950,10 +1957,12 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   content: ""; position: absolute; background: var(--pw-line);
   transition: background-color 90ms linear, width 90ms linear, height 90ms linear;
 }
-.pw-divider.is-row::before { top: 0; bottom: 0; left: 50%; width: 1px; transform: translateX(-50%); }
-.pw-divider.is-col::before { left: 0; right: 0; top: 50%; height: 1px; transform: translateY(-50%); }
+.pw-divider.is-row::before { top: 0; bottom: 0; left: 3px; width: 1px; }
+.pw-divider.is-col::before { left: 0; right: 0; top: 3px; height: 1px; }
 /* 300ms 延迟：鼠标从格子这头划到那头会扫过好几条缝，不压一下就一路闪蓝。
-   延迟只加在 hover 这一侧——移开时立刻退回去，那是「我没在这儿」的即时反馈 */
+   延迟只加在 hover 这一侧——移开时立刻退回去，那是「我没在这儿」的即时反馈。
+   加粗那 1px **向 b 那侧长**（left/top 不动），跟侧栏那道缝同一条约定：加粗不往「前一格」
+   钻，人眼看到的边界永远是同一条 */
 .pw-divider:hover::before { background: var(--pw-accent); transition-delay: 300ms; }
 .pw-divider.is-row:hover::before { width: 2px; }
 .pw-divider.is-col:hover::before { height: 2px; }
@@ -2562,7 +2571,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           const onMove = (moveEvent) => {
             const pointer = horizontal ? moveEvent.clientX - box.left : moveEvent.clientY - box.top;
             const start = horizontal ? spec.own.x : spec.own.y;
-            const span = (horizontal ? spec.own.w : spec.own.h) - DIVIDER;
+            // 跟 computeLayout 同一套换算：span 不扣 DIVIDER（热区是骑在交界上的，
+            // 不占地方）。两处但凡差一个 DIVIDER，拖动就会跟不上鼠标、越拖越偏
+            const span = horizontal ? spec.own.w : spec.own.h;
             if (span <= 0) return;
             spec.node.ratio = Math.min(0.9, Math.max(0.1, (pointer - start) / span));
             rerender();
