@@ -1258,22 +1258,22 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
     expect(css).not.toContain("display: none");
   });
 
-  // 侧栏 / 详情列在工作台里也是卡：外边距 + 圆角 + 卡边覆盖在宿主那两列上。收起态要有覆盖
-  // ——56px 轨的 44px 内宽塞不下边距，那排图标会挤成歪的一列；详情列关着时宽度是 0，
-  // border-box 下宽度被钳到边框那两像素，屏幕右边会多出一条竖线。
-  it("宿主那三列进卡片布局，两种收起态各有覆盖", () => {
+  // **左侧栏一个字都不碰**：用户拍板「保持左侧栏不变」。曾经把它也做成卡（外边距、圆角、
+  // 整圈边、换掉宿主那条 border-right），实物看下来不要——它是宿主自己的东西。
+  // 详情列成卡那条保留；关着时要有覆盖，因为列宽是 0 但 border-box 下宽度会被钳到边框
+  // 那两像素，屏幕右边会多出一条竖线。
+  it("只有详情列进卡片布局，侧栏一条规则都不给", () => {
     const { css } = applyWorkbench();
-    // 井色落在 .frame 上：侧栏卡、舞台卡之间露出来的都是它
+    // 井色落在 .frame 上：舞台与详情卡之间露出来的都是它
     expect(css).toContain('div[class*="_frame"] { background: var(--pw-well); }');
-    expect(css).toContain('div[class*="_frame"] > div[class*="_sidebarCol"] {');
-    expect(css).toContain('div[class*="_frame"][data-sidebar-collapsed] > div[class*="_sidebarCol"] {');
     expect(css).toContain('div[class*="_frame"] > div[class*="_detailsCol"] {');
     expect(css).toContain('div[class*="_frame"][data-details-collapsed] > div[class*="_detailsCol"] {');
-    // 沟是 GAP 的一半 + 另一半：侧栏卡右边只让 4，剩下的由舞台让，把手正好填满中间
-    expect(css).toMatch(/> div\[class\*="_sidebarCol"\] \{[^}]*margin: 8px 4px 8px 8px/);
+    // 详情卡左边只让 4，剩下的由舞台让，宿主那条把手正好填满中间
     expect(css).toMatch(/> div\[class\*="_detailsCol"\] \{[^}]*margin: 8px 8px 8px 4px/);
+    // 侧栏：注入的样式里连提都不该提它（注释里那句「不碰」不算规则，用选择器形状判）
+    expect(css).not.toContain('> div[class*="_sidebarCol"]');
     // 认的是 CSS module 的语义类名，**不碰哈希本体**——那半截每次构建都变
-    expect(css).not.toMatch(/\.[A-Za-z0-9]{4,}_sidebarCol/);
+    expect(css).not.toMatch(/\.[A-Za-z0-9]{4,}_detailsCol/);
   });
 
   // 侧栏跟舞台之间那道沟吃的是宿主一条**未公开的 data 属性**：AppFrame 在侧栏边上渲染
@@ -2122,9 +2122,10 @@ describe("卡片布局：两格之间留一道 GAP 宽的沟", () => {
   });
 
   // 沟不只在格与格之间：舞台四周也留同样一圈，这样最外面几张卡离窗口边的距离跟卡与卡之间
-  // 是同一个数。左右两边要看宿主有没有在那条边上渲染拖拽把手——把手 8px 骑在列边界上，
-  // 已经占了那道沟中间的 8px，这时舞台只让一半，另一半由对面那张卡让。
-  it("舞台四周缩进：上下永远 GAP，左右看那条边上有没有把手", () => {
+  // 是同一个数。**左边不跟侧栏分半**——侧栏是宿主的、贴着边、自带 border-right，工作台一个
+  // 字都不改，所以舞台自己让满才有一道完整的沟。右边看详情列开没开：开着时那张卡自己让了
+  // 一半，中间那 8px 正好是详情那条拖拽把手。
+  it("舞台四周缩进：上下左永远 GAP，右边看详情列开没开", () => {
     const withFrame = (sidebar: "open" | "closed", details: "open" | "closed"): Record<string, unknown> => {
       const collapsed = new Set<string>();
       if (sidebar === "closed") collapsed.add("data-sidebar-collapsed");
@@ -2140,12 +2141,13 @@ describe("卡片布局：两格之间留一道 GAP 宽的沟", () => {
       return internals.stageInsets() as unknown as Record<string, number>;
     };
 
-    // 侧栏展开 + 详情列打开：两条边上都有把手，各让一半
-    expect(insetsWith(withFrame("open", "open"))).toEqual({ top: 8, right: 4, bottom: 8, left: 4 });
-    // 都收着：宿主一枚把手都不画，对面那张卡也不让边距，舞台自己让满
-    expect(insetsWith(withFrame("closed", "closed"))).toEqual({ top: 8, right: 8, bottom: 8, left: 8 });
-    expect(insetsWith(withFrame("open", "closed"))).toEqual({ top: 8, right: 8, bottom: 8, left: 4 });
+    // 详情列开着：那张卡自己让了一半，舞台再让一半
+    expect(insetsWith(withFrame("open", "open"))).toEqual({ top: 8, right: 4, bottom: 8, left: 8 });
     expect(insetsWith(withFrame("closed", "open"))).toEqual({ top: 8, right: 4, bottom: 8, left: 8 });
+    // 详情列关着：那张卡不让边距、把手也不渲染，舞台自己让满
+    expect(insetsWith(withFrame("closed", "closed"))).toEqual({ top: 8, right: 8, bottom: 8, left: 8 });
+    expect(insetsWith(withFrame("open", "closed"))).toEqual({ top: 8, right: 8, bottom: 8, left: 8 });
+    // **左边永远 8**：侧栏开合跟舞台左沿无关，工作台不改侧栏
   });
 });
 
