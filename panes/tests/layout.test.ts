@@ -320,6 +320,25 @@ describe("布局树", () => {
     expect(fixed.active).toBeNull();
   });
 
+  // 空态下随手一点最容易撞上这条：往空格子的边上分割，分出来的另一半还是空的——
+  // 人得到的是「加了一个窗格，外加一个新的空框」，而他要的只是那个窗格
+  it.each(["left", "right", "top", "bottom", "center"])(
+    "往空格子里放窗格：zone=%s 一律当中央区，不分割出一个新的空框",
+    (zone) => {
+      const nextId = ids();
+      const tree = leafWith(nextId, "chat") as Node;
+      const leaf = tree as Leaf;
+      removeTab(tree, leaf.id, leaf.tabs[0]?.id ?? ""); // 关光，进空态
+
+      expect(dropInto(tree, { targetId: leaf.id, zone, kind: "star" }, nextId)).toBe(true);
+
+      expect(leaves(tree).length).toBe(1); // 没分割出第二格
+      expect(tabIds(tree).length).toBe(1);
+      expect(leaf.tabs[0]?.kind).toBe("star");
+      expect(leaf.active).toBe(leaf.tabs[0]?.id); // 放进去的那个当场是选中的
+    },
+  );
+
   it("normalizeLoaded 递归进分割树，且不动有标签那些格子的 active", () => {
     const nextId = ids();
     const healthy = leafWith(nextId, "chat", "trajectory") as Leaf;

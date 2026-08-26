@@ -255,7 +255,7 @@ export function normalizeLoaded(node) {
  * @returns {boolean} 什么都没动时返回 false
  */
 export function dropInto(tree, spec, nextId) {
-  const { targetId, zone } = spec;
+  const { targetId } = spec;
   const sourceLeafId = spec.sourceLeafId ?? null;
   const sourceTabId = spec.sourceTabId ?? null;
 
@@ -263,6 +263,12 @@ export function dropInto(tree, spec, nextId) {
   // 源格子、却又没地方放，凭空消失
   const target = findNode(tree, targetId);
   if (target === null || target.type !== "leaf") return false;
+
+  // 空格子只有一个落区：往它的边上分割，分出来的另一半仍然是空的——人得到的是「加了一个
+  // 窗格，外加一个新的空框」，而他要的只是那个窗格。空态（关光所有标签之后那棵空树）
+  // 下随手一点最容易撞上这条，所以在算法这一侧钉死，不指望每个调用点都记得。
+  const zone = target.tabs.length === 0 ? "center" : spec.zone;
+
   // 把自己的标签拖回自己这一格的中央：不动。摘了再插回去只会把它挪到标签栏末尾
   if (zone === "center" && sourceLeafId !== null && targetId === sourceLeafId) return false;
 
