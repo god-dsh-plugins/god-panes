@@ -92,8 +92,15 @@ interface WorkbenchInternals {
     list: () => unknown[];
     subscribe: (fn: () => void) => () => void;
   };
+  createTitleBoard: (onChange: () => void) => {
+    sink: (tabId: string) => (text: unknown) => void;
+    set: (tabId: string, text: unknown) => void;
+    get: (tabId: string) => string;
+    drop: (tabId: string) => void;
+  };
   orderTabs: (previous: string[], liveIds: string[]) => string[];
   pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
+  PaneContent: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> };
 }
 
 /**
@@ -205,10 +212,10 @@ function loadBundle(
  *
  * @returns exports 与工作台那几段纯逻辑
  */
-function loadInternals(): WorkbenchInternals {
+function loadInternals(hostRequire: (name: string) => unknown = fakeHostRequire): WorkbenchInternals {
   const windowOut: Record<string, unknown>[] = [];
   const registered = loadBundle("", false, {}, {}, [], windowOut);
-  registered?.factory(fakeHostRequire);
+  registered?.factory(hostRequire);
   const internals = windowOut[0]?.["__godPanesWorkbench"] as WorkbenchInternals | undefined;
   if (internals === undefined) throw new Error("bundle 没挂出 window.__godPanesWorkbench");
   return internals;
@@ -227,6 +234,23 @@ function fakeFrameWindow(): {
       },
     },
     got,
+  };
+}
+
+/** 一个会把 props 原样收下的假模块表——要验「组件拿到了哪几样 props」时用它 */
+function recordingHostRequire(name: string): unknown {
+  if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
+  return {
+    createElement: (type: unknown, props: Record<string, unknown>, ...children: unknown[]) => ({
+      type,
+      props: props ?? {},
+      children,
+    }),
+    useState: (initial: unknown) => [initial, (): void => {}],
+    useEffect: (): void => {},
+    useRef: (initial: unknown) => ({ current: initial }),
+    useMemo: (factory: () => unknown) => factory(),
+    useCallback: (fn: unknown) => fn,
   };
 }
 
@@ -889,6 +913,83 @@ describe("cwd 变了：先登记白名单再广播", () => {
     // 没有 cwd 的会话不配当信号——宁可让第三方窗格停在默认根
     expect(pickWorkspace({ current: "s1", byId: { s1: {} } })).toBeNull();
     expect(pickWorkspace({ current: null, byId: {} })).toBeNull();
+  });
+});
+
+describe("格子标题栏：两条来源汇到同一块板", () => {
+  it("组件调 onTitle 之后，那一格标题栏就显示它报的那句话", () => {
+    const { createTitleBoard } = loadInternals();
+    let changes = 0;
+    const board = createTitleBoard(() => {
+      changes += 1;
+    });
+    // 没报过就空着，跟原生格没发 panes:session-title 是同一个待遇
+    expect(board.get("t1")).toBe("");
+
+    board.sink("t1")("架构图 · 主循环");
+    expect(board.get("t1")).toBe("架构图 · 主循环");
+    expect(changes).toBe(1);
+
+    // 报 null 就是「我没有标题」——清空，不是留着上一句
+    board.sink("t1")(null);
+    expect(board.get("t1")).toBe("");
+    expect(changes).toBe(2);
+  });
+
+  it("同一个 tabId 恒返回同一个投递口——组件会把它写进 useEffect 的依赖表", () => {
+    const { createTitleBoard } = loadInternals();
+    const board = createTitleBoard(() => {});
+    expect(board.sink("t1")).toBe(board.sink("t1"));
+    expect(board.sink("t1")).not.toBe(board.sink("t2"));
+  });
+
+  it("值没变不惊动整棵树——组件在自己每次渲染里重报同一句是常态", () => {
+    const { createTitleBoard } = loadInternals();
+    let changes = 0;
+    const board = createTitleBoard(() => {
+      changes += 1;
+    });
+    board.sink("t1")("架构图");
+    board.sink("t1")("架构图");
+    board.set("t1", "架构图");
+    expect(changes).toBe(1);
+  });
+
+  it("原生格那条链（panes:session-title）落的是同一块板", () => {
+    const { createTitleBoard } = loadInternals();
+    const board = createTitleBoard(() => {});
+    board.set("t1", "对话 · Hi");
+    expect(board.get("t1")).toBe("对话 · Hi");
+    board.drop("t1");
+    expect(board.get("t1")).toBe("");
+  });
+
+  it("组件形态格拿到的 props 就是契约那五样，onTitle 在里面", () => {
+    const { PaneContent, createTitleBoard } = loadInternals(recordingHostRequire);
+    const board = createTitleBoard(() => {});
+    const StarPane = (): null => null;
+    const rendered = PaneContent({
+      entry: { id: "star", label: "星轨", icon: "🪐", src: null, component: StarPane, group: "third", description: "" },
+      kindId: "star",
+      active: true,
+      workspace: { sessionId: "s1", cwd: "D:\\work", title: "甲" },
+      onWindow: (): void => {},
+      onTitle: board.sink("t1"),
+    });
+    // 组件形态零 iframe：外面只包一层挂载点 div，里面直接就是第三方那个组件
+    const kids = (rendered as unknown as { children: unknown[] }).children;
+    const element = kids[0] as { type: unknown; props: Record<string, unknown> };
+    expect(element.type).toBe(StarPane);
+    expect(Object.keys(element.props).sort()).toEqual(
+      ["active", "cwd", "onTitle", "sessionId", "title"].sort(),
+    );
+    expect(element.props["cwd"]).toBe("D:\\work");
+    expect(element.props["sessionId"]).toBe("s1");
+    expect(element.props["active"]).toBe(true);
+
+    // 组件报一句，标题栏那块板当场就有
+    (element.props["onTitle"] as (text: string) => void)("架构图 · 主循环");
+    expect(board.get("t1")).toBe("架构图 · 主循环");
   });
 });
 

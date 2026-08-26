@@ -1291,6 +1291,53 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
+     * 每一格标题栏右侧显示的那句话。
+     *
+     * 两条来源汇到这一个地方：
+     *
+     * - **原生格**（iframe）`postMessage` 一条 `panes:session-title`——那一格的页头被裁掉了，
+     *   不报一句就看不出它连在哪个会话上
+     * - **组件形态格**调 props 里的 `onTitle(text)`——图窗格报当前打开的图名、星轨报当前
+     *   仓名这类。不调就空着，跟原生格没报过是同一个待遇
+     *
+     * `sink(tabId)` **同一个 tabId 恒返回同一个函数**：组件把 `onTitle` 写进 `useEffect`
+     * 的依赖表是天经地义的，每渲染一次换一个新函数会让人家反复重跑副作用。
+     *
+     * @param {() => void} onChange 有变动时叫一声（stage 拿它触发重渲染）
+     * @returns {{ sink: (tabId: string) => (text: unknown) => void,
+     *             set: (tabId: string, text: unknown) => void,
+     *             get: (tabId: string) => string, drop: (tabId: string) => void }} 标题板
+     */
+    function createTitleBoard(onChange) {
+      const titles = new Map();
+      const sinks = new Map();
+      const write = (tabId, text) => {
+        const next = typeof text === "string" ? text : "";
+        if (titles.get(tabId) === next) return; // 没变就别惊动整棵树
+        titles.set(tabId, next);
+        onChange();
+      };
+      return {
+        sink(tabId) {
+          let fn = sinks.get(tabId);
+          if (fn === undefined) {
+            fn = (text) => write(tabId, text);
+            sinks.set(tabId, fn);
+          }
+          return fn;
+        },
+        set: write,
+        get(tabId) {
+          return titles.get(tabId) ?? "";
+        },
+        drop(tabId) {
+          titles.delete(tabId);
+          sinks.delete(tabId);
+        },
+      };
+    }
+
+    /**
      * 按一棵布局树算出每个格子与每条分割线的矩形。
      *
      * 纯函数、不碰 DOM。跟 `layout.js` 里那些改树的算法分工明确：那边管树的形状，这边
@@ -1597,9 +1644,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * 一格的内容。三类各走各的：组件形态直接渲染、有 src 的套 iframe、都没有的画占位。
      *
      * @param {{ entry: object | null, kindId: string, active: boolean,
-     *           workspace: object | null, onWindow: (win: any) => void }} props
+     *           workspace: object | null, onWindow: (win: any) => void,
+     *           onTitle: (text: unknown) => void }} props
      */
-    function PaneContent({ entry, kindId, active, workspace, onWindow }) {
+    function PaneContent({ entry, kindId, active, workspace, onWindow, onTitle }) {
       if (entry === null) {
         // 提供它的插件不在了。**不能悄悄回落成别的窗格**——那会让人保存好的布局无声
         // 变样、还以为是自己记错了。格子留在原地，插件回来刷新一下就复原
@@ -1620,6 +1668,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
             cwd: workspace?.cwd ?? null,
             title: entry.label,
             active,
+            // 可选：组件报自己此刻的标题（图窗格报当前打开的图名这类），落在格子标题栏
+            // 右侧——跟原生格那条 `panes:session-title` 同一个位置、同一套处理。不调就空着
+            onTitle,
           }),
         );
       }
@@ -1729,7 +1780,6 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const [srcKinds, setSrcKinds] = React.useState(null);
       const [viewTick, setViewTick] = React.useState(0);
       const [, bump] = React.useState(0);
-      const [titles, setTitles] = React.useState({});
       const [picking, setPicking] = React.useState(false);
       const [placing, setPlacing] = React.useState(null);
       const [drag, setDrag] = React.useState(null);
@@ -1747,6 +1797,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const rerender = React.useCallback(() => {
         bump((n) => n + 1);
       }, []);
+
+      /** 每一格标题栏右侧那句话。原生格 postMessage 报、组件形态调 onTitle 报，见 createTitleBoard */
+      const boardRef = React.useRef(null);
+      if (boardRef.current === null) boardRef.current = createTitleBoard(rerender);
+      const board = boardRef.current;
 
       const sync = React.useMemo(
         () =>
@@ -1876,13 +1931,13 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           if (data.type !== "panes:session-title") return;
           for (const [tabId, win] of framesRef.current) {
             if (win !== event.source) continue;
-            setTitles((prev) => ({ ...prev, [tabId]: data.title ?? "" }));
+            board.set(tabId, data.title);
             return;
           }
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-      }, []);
+      }, [board]);
 
       // ── 布局计算 ────────────────────────────────────────────────────────
       const tree = treeRef.current;
@@ -2104,6 +2159,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                             event.stopPropagation();
                             if (treeRef.current === null || layoutApi === null) return;
                             layoutApi.removeTab(treeRef.current, node.id, tab.id);
+                            // 这个标签从此不存在了，标题与它那个投递口一起清掉
+                            board.drop(tab.id);
                             save();
                             rerender();
                           },
@@ -2113,7 +2170,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                     );
                   }),
                 ),
-                h("div", { className: "pw-session" }, titles[node.active] ?? ""),
+                h("div", { className: "pw-session" }, board.get(node.active)),
                 // 「＋」就摆在标签栏右端：离要放窗格的地方最近，也不必再绕一趟 postMessage
                 h(
                   "button",
@@ -2154,6 +2211,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                   kindId: spot.tab.kind,
                   active: spot.active,
                   workspace,
+                  // 同一个 tabId 恒是同一个函数——组件把它写进 useEffect 的依赖表是
+                  // 天经地义的，每渲染换一个新函数会让人家反复重跑副作用
+                  onTitle: board.sink(tabId),
                   onWindow: (win) => {
                     if (win === null) framesRef.current.delete(tabId);
                     else {
@@ -2378,10 +2438,14 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       mergeKinds,
       createWorkspaceSync,
       createViewHub,
+      createTitleBoard,
       computeLayout,
       orderTabs,
       pickWorkspace,
       hintStyle,
+      // 一个格子里画什么全在这一个组件里判（三类内容各走各的），而它**没有 hook**——
+      // 门禁可以当普通函数直接调，验「组件形态拿到的 props 是不是那几样」
+      PaneContent,
     };
 
     return module.exports;
