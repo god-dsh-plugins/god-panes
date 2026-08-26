@@ -1667,10 +1667,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const style = document.createElement("style");
       style.textContent = `
 /* ── 一层自己的 token ──────────────────────────────────────────────────────
-   落在 .pw-stage 上，外加三处飞在 stage 外面的浮层（幽灵与两种弹窗都是 stage 的兄弟
-   或干脆被 Modal 传送到 body，够不着 stage 上的变量）与宿主那条侧栏拖拽把手。 */
+   落在 .pw-stage 上，外加两处飞在 stage 外面的浮层（兜底弹窗是 stage 的兄弟、KindPicker
+   的清单会被宿主 Modal 传送到 body，都够不着 stage 上的变量）与宿主那条侧栏拖拽把手。 */
 .pw-stage,
-.pw-ghost,
 .pw-pick,
 .pw-fallback-modal,
 [data-side="sidebar"] {
@@ -1811,9 +1810,15 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   border: 0; border-radius: 0; background: var(--pw-drop);
 }
 /* 幽灵：长得**就是那个标签**（图标 + 名字 + 副标题，同 .pw-tab 的排版），半透明浮着。
-   不描强调色边——它是被举起来的那个东西，不是一个提示 */
+   不描强调色边——它是被举起来的那个东西，不是一个提示。
+
+   **position 是 absolute、住在 stage 里，坐标要减掉 stage 自己的左上角。** 写
+   position: fixed 那版实测偏了整整一个侧栏宽（沙箱里量到 x=992、该在 712）：外壳根上有
+   contain: layout paint，而 contain: layout 会**把自己变成 fixed 后代的包含块**，于是
+   「相对视口」当场变成「相对这块画布」，可 left 里塞的还是 clientX。改 absolute 之后
+   两边说的是同一套坐标，跟 hitTest 也统一了（那边本来就在减 stage 的 rect）。 */
 .pw-ghost {
-  position: fixed; z-index: 40; pointer-events: none; opacity: 0.6;
+  position: absolute; z-index: 40; pointer-events: none; opacity: 0.6;
   display: flex; align-items: center; gap: 6px; height: 26px;
   padding: 0 8px; border-radius: 6px; font-size: 13px;
   color: var(--pw-text); background: var(--pw-float-bg);
@@ -2304,6 +2309,15 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         return null;
       }, []);
 
+      /**
+       * stage 此刻的视口矩形。幽灵的坐标换算要用它（`ghostStyle`）——量不到就当原点。
+       * 只在拖拽那两个分支里叫，平时不白读一次布局。
+       */
+      const stageBox = () => {
+        const el = stageRef.current;
+        return el === null || el === undefined ? null : el.getBoundingClientRect();
+      };
+
       const drop = React.useCallback(
         (spot, kindId, sourceLeafId, sourceTabId) => {
           if (spot === null || treeRef.current === null || layoutApi === null) return;
@@ -2586,29 +2600,30 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           ),
           hint === null ? null : h("div", { className: "pw-hint", style: hintStyle(hint) }),
           toast === null ? null : h("div", { className: "pw-toast" }, toast),
+          // 幽灵长得就是被举起来的那个标签：图标 + 名字 + 副标题，同 .pw-tab 的排版。
+          // **住在 stage 里**、坐标减掉 stage 的左上角（ghostStyle）——见那段注释
+          drag === null || drag.resizing === true
+            ? null
+            : h(
+                "div",
+                { className: "pw-ghost", style: ghostStyle(drag, stageBox(), 12) },
+                h("span", { className: "pw-tab-icon" }, kindOf(drag.kind)?.icon ?? "❓"),
+                h("span", { className: "pw-tab-label" }, kindOf(drag.kind)?.label ?? drag.kind),
+                board.get(drag.tabId) === ""
+                  ? null
+                  : h("span", { className: "pw-tab-sub" }, board.get(drag.tabId)),
+              ),
+          // 放置模式那枚同款，只是还没有标签、也就没有副标题，换成那句怎么落定的话
+          placing === null
+            ? null
+            : h(
+                "div",
+                { className: "pw-ghost", style: ghostStyle(placing, stageBox(), 14) },
+                h("span", { className: "pw-tab-icon" }, kindOf(placing.kind)?.icon ?? "❓"),
+                h("span", { className: "pw-tab-label" }, kindOf(placing.kind)?.label ?? placing.kind),
+                h("span", { className: "pw-ghost-hint" }, "点一下放这儿，Esc 取消"),
+              ),
         ),
-        // 幽灵长得就是被举起来的那个标签：图标 + 名字 + 副标题，同 .pw-tab 的排版
-        drag === null || drag.resizing === true
-          ? null
-          : h(
-              "div",
-              { className: "pw-ghost", style: { left: drag.x + 12, top: drag.y + 12 } },
-              h("span", { className: "pw-tab-icon" }, kindOf(drag.kind)?.icon ?? "❓"),
-              h("span", { className: "pw-tab-label" }, kindOf(drag.kind)?.label ?? drag.kind),
-              board.get(drag.tabId) === ""
-                ? null
-                : h("span", { className: "pw-tab-sub" }, board.get(drag.tabId)),
-            ),
-        // 放置模式那枚同款，只是还没有标签、也就没有副标题，换成那句怎么落定的话
-        placing === null
-          ? null
-          : h(
-              "div",
-              { className: "pw-ghost", style: { left: (placing.x ?? 0) + 14, top: (placing.y ?? 0) + 14 } },
-              h("span", { className: "pw-tab-icon" }, kindOf(placing.kind)?.icon ?? "❓"),
-              h("span", { className: "pw-tab-label" }, kindOf(placing.kind)?.label ?? placing.kind),
-              h("span", { className: "pw-ghost-hint" }, "点一下放这儿，Esc 取消"),
-            ),
         h(KindPicker, {
           open: picking,
           kinds,
@@ -2631,6 +2646,28 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       if (spot.zone === "top") return { ...base, height: spot.rect.h / 2 };
       if (spot.zone === "bottom") return { ...base, top: spot.rect.y + spot.rect.h / 2, height: spot.rect.h / 2 };
       return base;
+    }
+
+    /**
+     * 幽灵该摆在 stage 里的哪个坐标。
+     *
+     * **鼠标坐标是视口的，幽灵是 stage 里的绝对定位**，所以要减掉 stage 自己的左上角。
+     * 早先幽灵写的是 `position: fixed` + 直接塞 `clientX`，实测偏了整整一个侧栏宽——
+     * 外壳根上有 `contain: layout paint`，而 `contain: layout` 会**把自己变成 fixed 后代
+     * 的包含块**，「相对视口」当场变成「相对这块画布」。抽成纯函数是为了让门禁钉住这条
+     * 换算，别再靠肉眼在浏览器里对。
+     *
+     * @param {{x?: number, y?: number} | null} point 鼠标的视口坐标
+     * @param {{left: number, top: number} | null} stageRect stage 的视口矩形（量不到就当原点）
+     * @param {number} nudge 往右下让开鼠标几像素
+     * @returns {{left: number, top: number}} 绝对定位用的坐标
+     */
+    function ghostStyle(point, stageRect, nudge) {
+      const x = typeof point?.x === "number" ? point.x : 0;
+      const y = typeof point?.y === "number" ? point.y : 0;
+      const left = typeof stageRect?.left === "number" ? stageRect.left : 0;
+      const top = typeof stageRect?.top === "number" ? stageRect.top : 0;
+      return { left: x - left + nudge, top: y - top + nudge };
     }
 
     /** 从会话列表快照里选出当前 cwd。返回字符串——见 Workbench 里那条注释 */
@@ -2818,6 +2855,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       orderTabs,
       pickWorkspace,
       hintStyle,
+      ghostStyle,
       // 一个格子里画什么全在这一个组件里判（三类内容各走各的），而它**没有 hook**——
       // 门禁可以当普通函数直接调，验「组件形态拿到的 props 是不是那几样」
       PaneContent,

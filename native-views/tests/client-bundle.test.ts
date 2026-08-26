@@ -103,6 +103,11 @@ interface WorkbenchInternals {
     props: Record<string, unknown>;
     children: unknown[];
   };
+  ghostStyle: (
+    point: { x?: number; y?: number } | null,
+    stageRect: { left: number; top: number } | null,
+    nudge: number,
+  ) => { left: number; top: number };
   paneSrc: (src: string, instanceKey: string) => string;
   readLayout: (layoutApi: unknown) => { seed: number; tree: Record<string, unknown> } | null;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
@@ -1219,6 +1224,31 @@ describe("格子标题栏：两条来源汇到同一块板", () => {
     // 组件报一句，标题栏那块板当场就有
     (element.props["onTitle"] as (text: string) => void)("架构图 · 主循环");
     expect(board.get("t1")).toBe("架构图 · 主循环");
+  });
+});
+
+describe("拖拽幽灵的坐标：视口坐标要减掉 stage 的左上角", () => {
+  // 实测事故：幽灵写成 position: fixed + 直接塞 clientX，在沙箱里量到 x=992、该在 712,
+  // 偏了整整一个侧栏宽（280）。外壳根上有 contain: layout paint，而 contain: layout 会
+  // 把自己变成 fixed 后代的**包含块**——「相对视口」当场变成「相对这块画布」。
+  it("减掉 stage 左上角，再让开鼠标几像素", () => {
+    const { ghostStyle } = loadInternals();
+    expect(ghostStyle({ x: 992, y: 300 }, { left: 280, top: 0 }, 12)).toEqual({
+      left: 992 - 280 + 12,
+      top: 300 + 12,
+    });
+    // 放置模式那枚让 14
+    expect(ghostStyle({ x: 400, y: 200 }, { left: 280, top: 40 }, 14)).toEqual({
+      left: 400 - 280 + 14,
+      top: 200 - 40 + 14,
+    });
+  });
+
+  it("stage 还没量出来、坐标还没有时都不炸——按原点算", () => {
+    const { ghostStyle } = loadInternals();
+    expect(ghostStyle({ x: 100, y: 100 }, null, 12)).toEqual({ left: 112, top: 112 });
+    // 「＋」选完那一刻还没动过鼠标，placing 的 x/y 是 0
+    expect(ghostStyle(null, { left: 280, top: 0 }, 14)).toEqual({ left: -266, top: 14 });
   });
 });
 
