@@ -30,7 +30,8 @@ native-views/   god-pane-native-views    原生窗格 + 原生业务页签（消
 
 | 文档 | 什么时候必读 |
 |---|---|
-| `docs/base/` | 改 panes 成员内部（画布/登记处/外壳/白名单）之前 |
+| `docs/base/custom-pane.md` | 给插件加窗格、或改 `panes:*` 消息之前（接入规范正本） |
+| `docs/base/pane-shell.md` | 改外壳内部（布局树/拖拽落定/iframe 管理/左栏）之前 |
 | `docs/native-views/` | 改 native-views 成员内部（窗格模式怎么裁、吃了 DSH 界面哪些形状）之前 |
 
 ## 门禁

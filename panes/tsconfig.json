@@ -9,7 +9,11 @@
     "moduleResolution": "nodenext",
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    /* 外壳的布局算法住 panes/layout.js（浏览器直接 import 的 ES module，不经打包器，
+     * 所以只能是 .js）。开 allowJs 是为了让 tests 里的 .ts 用例 import 得到它、并从
+     * 它的 JSDoc typedef 拿到类型；checkJs 不开——那个文件跑在浏览器里，不吃 node 类型 */
+    "allowJs": true
   },
-  "include": ["node/**/*", "tests/**/*"]
+  "include": ["node/**/*", "panes/**/*", "tests/**/*"]
 }

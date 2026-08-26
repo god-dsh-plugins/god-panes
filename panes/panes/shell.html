@@ -188,7 +188,13 @@
       <div class="stage" id="stage"></div>
     </div>
 
-    <script>
+    <!-- 布局树的纯算法住 layout.js（零 DOM 依赖，好挂单元测试）。因此这一整段是
+         `type="module"`：模块作用域下 const / function 不再自动变成 window 上的全局，
+         所以要跨 document 边界给别人用的东西必须显式挂——现在只有一个
+         `window.panesSetSideCollapsed`（侧栏格同步调它换宽度，见那处注释）。 -->
+    <script type="module">
+      import { dropInto, findNode, makeLeaf, removeTab } from "/panes/layout.js";
+
       // ── 窗格类型 ─────────────────────────────────────────────────
       // **外壳一种都不内建**，全部由插件经 panes 服务注册、从 /panes/kinds 拉进来。
       //
@@ -229,20 +235,17 @@
       const EDGE = 0.25; // 落点判定：离边多近算「往这边分割」，中间区域算「加为标签」
 
       // ── 布局树 ───────────────────────────────────────────────────
-      // leaf: { id, type:"leaf", tabs:[{id, kind}], active:<tabId> }
-      // split:{ id, type:"split", dir:"row"|"col", ratio, a, b }
+      // 形状与所有改动它的算法都在 layout.js，这里只管发号器与那棵树本身。
+      // 发号器跟持久化的 seed 绑在一起：布局存下来的是 { seed, tree }，重开一页接着
+      // 往下发，不会跟已存的 id 撞车。
       let seed = 1;
       const nextId = () => `n${seed++}`;
-      function makeLeaf(kind) {
-        const tab = { id: nextId(), kind };
-        return { id: nextId(), type: "leaf", tabs: [tab], active: tab.id };
-      }
       /**
        * 默认布局开一格。**开哪一种不由外壳定**——取清单里的头一种。头一次打开时
        * 清单还没拉回来（`loadState` 跑在 `loadKinds` 之前），那一格会先是空的，
        * 等清单到了在启动那段里补一次。
        */
-      const defaultTree = () => makeLeaf(PANE_KINDS[0]?.id ?? "");
+      const defaultTree = () => makeLeaf(nextId, PANE_KINDS[0]?.id ?? "");
 
       // 侧栏的折叠与否归 DSH 自己管，外壳只跟着换宽度。两个宽度都是定值——
       // 侧栏就该是「点开撑开、收起收回」，中间那些宽度没有意义，不给拖。
@@ -270,61 +273,6 @@
       }
 
       let tree = loadState();
-
-      const findNode = (node, id) =>
-        node.id === id
-          ? node
-          : node.type === "split"
-            ? (findNode(node.a, id) ?? findNode(node.b, id))
-            : null;
-      const findParent = (node, id) =>
-        node.type !== "split"
-          ? null
-          : node.a.id === id || node.b.id === id
-            ? node
-            : (findParent(node.a, id) ?? findParent(node.b, id));
-
-      /** 在一个叶子处分割，新格落在 zone 指的那一侧，只装一个标签 */
-      function splitAt(targetId, zone, kind) {
-        const target = findNode(tree, targetId);
-        if (target === null || target.type !== "leaf") return;
-        const keep = { id: nextId(), type: "leaf", tabs: target.tabs, active: target.active };
-        const fresh = makeLeaf(kind);
-        const before = zone === "left" || zone === "top";
-        target.type = "split";
-        target.dir = zone === "left" || zone === "right" ? "row" : "col";
-        target.ratio = 0.5;
-        target.a = before ? fresh : keep;
-        target.b = before ? keep : fresh;
-        delete target.tabs;
-        delete target.active;
-      }
-
-      /** 摘掉一个叶子：兄弟顶替父节点的位置。根节点是唯一叶子时不动 */
-      function detachLeaf(id) {
-        const parent = findParent(tree, id);
-        if (parent === null) return false;
-        const sibling = parent.a.id === id ? parent.b : parent.a;
-        for (const key of Object.keys(parent)) if (key !== "id") delete parent[key];
-        Object.assign(parent, { ...sibling, id: parent.id });
-        return true;
-      }
-
-      /** 从某格摘掉一个标签；摘空了就把整格也摘掉 */
-      function removeTab(leafId, tabId) {
-        const leaf = findNode(tree, leafId);
-        if (leaf === null || leaf.type !== "leaf") return;
-        const index = leaf.tabs.findIndex((tab) => tab.id === tabId);
-        if (index < 0) return;
-        leaf.tabs.splice(index, 1);
-        if (leaf.tabs.length === 0) {
-          detachLeaf(leafId);
-          return;
-        }
-        if (leaf.active === tabId) {
-          leaf.active = leaf.tabs[Math.min(index, leaf.tabs.length - 1)].id;
-        }
-      }
 
       // ── 布局计算 ─────────────────────────────────────────────────
       function computeLayout(node, rect, panes, dividers) {
@@ -541,7 +489,7 @@
           close.addEventListener("mousedown", (event) => event.stopPropagation());
           close.addEventListener("click", (event) => {
             event.stopPropagation();
-            removeTab(node.id, item.id);
+            removeTab(tree, node.id, item.id);
             render();
           });
           tab.append(icon, label, close);
@@ -712,23 +660,11 @@
       }
 
       /**
-       * 落定：中央区加为标签，四边分割。
-       * 源标签的摘除**放在插入之后**——反过来会让 targetId 在摘除中失效。
+       * 落定一次拖拽 / 放置。算法在 layout.js（移动时搬的是**标签对象本身**，所以
+       * `frameEls` 按 tabId 还找得到同一个 wrap、iframe 不重载），这里只负责重画。
        */
-      function dropInto(targetId, zone, kind, sourceLeafId, sourceTabId) {
-        if (zone === "center") {
-          if (sourceLeafId !== null && targetId === sourceLeafId) return; // 拖回自己，不动
-          const target = findNode(tree, targetId);
-          if (target === null || target.type !== "leaf") return;
-          const fresh = { id: nextId(), kind };
-          target.tabs.push(fresh);
-          target.active = fresh.id;
-          if (sourceTabId !== null) removeTab(sourceLeafId, sourceTabId);
-          render();
-          return;
-        }
-        splitAt(targetId, zone, kind);
-        if (sourceTabId !== null) removeTab(sourceLeafId, sourceTabId);
+      function dropTabInto(targetId, zone, kind, sourceLeafId, sourceTabId) {
+        dropInto(tree, { targetId, zone, kind, sourceLeafId, sourceTabId }, nextId);
         render();
       }
 
@@ -751,7 +687,7 @@
         window.removeEventListener("mouseup", onDragEnd);
         drag = null;
         if (targetId === null) return;
-        dropInto(targetId, zone, kind, source === "tab" ? leafId : null, source === "tab" ? tabId : null);
+        dropTabInto(targetId, zone, kind, source === "tab" ? leafId : null, source === "tab" ? tabId : null);
       }
 
       // ── 跟随会话：当前会话的信号源 ──────────────────────────────
@@ -910,7 +846,7 @@
         event.stopPropagation();
         const { kind } = placing;
         cancelPlacement();
-        dropInto(spot.leafId, spot.zone, kind, null, null);
+        dropTabInto(spot.leafId, spot.zone, kind, null, null);
       }
 
       // ── 左栏：整个交给 DSH 原生侧栏，外壳只跟着换宽度 ──────────────

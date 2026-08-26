@@ -23,7 +23,7 @@ export interface PaneRoute {
 }
 
 /**
- * @param staticDir 静态件目录（`node/panes`），页面与样式表从这里现读盘
+ * @param staticDir 静态件目录（包根下的 `panes/`），页面 / 样式表 / 布局模块从这里现读盘
  * @param registry 窗格注册表，`/panes/kinds` 就是把它的清单发出去
  * @param knownRoots 文件类窗格的合法根集合，`/panes/workspaces` 的登记与查询走它
  */
@@ -39,6 +39,11 @@ export function createPaneRoutes(
     // 配色与 reset：外壳和每个自制窗格 link 的是同一份。CSS 变量不穿透 document 边界，
     // 让每个窗格各抄一份色值是双 SSOT，改一次要改好几处、必漏
     staticRoute("/panes/theme.css", join(staticDir, "theme.css"), "text/css"),
+
+    // 布局树的纯算法。外壳 `import` 它——那段代码是唯一「错了会静默把用户布局搞坏」
+    // 的地方，抽成模块才挂得上单元测试。**content-type 必须是 JS**：浏览器对
+    // `type="module"` 的 MIME 是严格的，给错了整个外壳脚本一行都不执行
+    staticRoute("/panes/layout.js", join(staticDir, "layout.js"), "text/javascript"),
 
     {
       path: "/panes/kinds",
