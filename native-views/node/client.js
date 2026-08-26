@@ -256,6 +256,38 @@ window.__ModuleLoader__.load({
     );
 
     /**
+     * 侧栏那枚「＋」跟工作台画布之间的信号线。
+     *
+     * 两头是**两个座位上的两个组件**——钮在 `sidebar.footer.action`，画布在
+     * `shell.overlay`——没有共同的 React 祖先，props 传不过去。走一个模块级的极简
+     * emitter：同一份 bundle 里的两段代码，用不着 postMessage 绕出门再绕回来。
+     *
+     * **没有订阅者时 `emit` 什么都不发生，也不报错。** 那正是「布局算法还没拉到、画布
+     * 还没挂上」那种半截状态：让人多点一下，比甩一句红字强。
+     *
+     * @returns {{ emit: (topic: string) => void, subscribe: (fn: (topic: string) => void) => () => void }} 信号线
+     */
+    function createBus() {
+      const listeners = new Set();
+      return {
+        emit(topic) {
+          // 回调里可能顺手退订，先拷一份快照再遍历
+          // oxlint-disable-next-line unicorn/no-useless-spread -- 这份拷贝就是快照本身
+          for (const fn of [...listeners]) fn(topic);
+        },
+        subscribe(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      };
+    }
+
+    /** 工作台那条信号线，整份 bundle 一份 */
+    const workbenchBus = createBus();
+    /** 信号：请把「＋」那个选择弹窗打开 */
+    const OPEN_PICKER = "open-picker";
+
+    /**
      * 底部新入口的共用样式。形制对齐官方图标：模式切换用胶囊（像「设置 / 标准模式」），
      * ＋ 用圆形纯图标钮（像「收起侧边栏」那枚 28×28 圆形、16×16 SVG、currentColor）。
      */
@@ -714,21 +746,44 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
     }
 
     /**
-     * 往侧栏底部塞入口。**只剩模式切换这一枚**。
+     * 侧栏底栏那枚「＋ 打开其他服务」。**全页只此一枚，且只在工作台页有。**
      *
-     * v1 的工作台侧栏格里还挂过一枚「＋ 打开其他服务」——那时的侧栏是一个 280px 宽的
-     * iframe，弹窗在里面会被边界裁住，所以按钮只发信号、弹窗归门外的外壳画。v2 的
-     * stage 就在中间列里，「＋」直接摆在 stage 自己身上（标签栏右端），既离要放窗格的
-     * 地方最近，也不必再绕一趟 postMessage。
+     * 早先它在每个格子标签栏的右端、外加空态右上角一枚——格子一多，同一枚按钮就在屏幕上
+     * 出现四五次，而它们做的是同一件事。收进侧栏底栏之后：位置固定（人不用找）、跟「窗格
+     * 工作台」那枚同一排（语义也是一类）、格子的标签栏干净了。
      *
-     * 普通界面同样不给「＋」：那里的入口是「对话 / 轨迹」旁边那排第三方业务页签
-     * （`registerNativeViews` 注册的），点页签就切，比先开弹窗再选一次少一步。
+     * 按下只发一条信号（`workbenchBus`），弹窗仍归画布画——它才知道有哪些窗格、选完往哪儿
+     * 放。普通界面不注册这一枚：那边没有画布收信号，摆一枚点不动的钮是骗人。
      *
-     * 两种页面挂的是同一枚钮，方向由 `toggleMode` 按 `?pane=` 现判。
+     * @param {{ wide?: boolean }} props 侧栏给的：展开是全宽行，收起成轨是圆形图标钮
+     * @returns {any} 一枚按钮
+     */
+    function PanesPickerButton({ wide }) {
+      const attrs = {
+        type: "button",
+        className: wide === true ? "panes-add panes-add-wide" : "panes-add",
+        title: "打开其他服务",
+        "aria-haspopup": "dialog",
+        onClick: () => workbenchBus.emit(OPEN_PICKER),
+      };
+      return wide === true
+        ? h("button", attrs, ICON_PLUS, h("span", { className: "panes-add-label" }, "打开其他服务"))
+        : h("button", attrs, ICON_PLUS);
+    }
+
+    /**
+     * 往侧栏底部塞入口：模式切换恒有，「＋」只有工作台页才给。
+     *
+     * 两种页面挂的是同一枚模式切换钮，方向由 `toggleMode` 按 `?pane=` 现判。
+     *
+     * **普通界面不给「＋」**：那里的入口是「对话 / 轨迹」旁边那排第三方业务页签
+     * （`registerNativeViews` 注册的），点页签就切，比先开弹窗再选一次少一步；而且那一页
+     * 根本没有画布来接这条信号。
      *
      * @param {any} ctx 客户端根上下文
+     * @param {boolean} withPicker 要不要连「＋」一起挂（只有工作台页给 true）
      */
-    function registerFooterBar(ctx) {
+    function registerFooterBar(ctx, withPicker) {
       // footer 那条座的语义是「Settings 旁边」，容器天生 flex-direction: row。翻成竖排
       // 跟设置对齐；侧栏折叠成 56px 轨时居中成一列，跟顶部那排 36×36 控制钮一致。
       const style = document.createElement("style");
@@ -746,12 +801,24 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 `;
       document.head.appendChild(style);
 
-      ctx.slots.inject("sidebar.footer.action", () => [
-        ctx.slots.register(
-          { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
-          PanesModeToggle,
-        ),
-      ]);
+      ctx.slots.inject("sidebar.footer.action", () => {
+        const off = [
+          ctx.slots.register(
+            { name: "sidebar.footer.action", id: "panes-mode", order: 5, label: () => "窗格工作台" },
+            PanesModeToggle,
+          ),
+        ];
+        // order 4：排在模式切换之前。「先挑要开什么，再决定去哪一页」是自然的读法
+        if (withPicker === true) {
+          off.push(
+            ctx.slots.register(
+              { name: "sidebar.footer.action", id: "panes-open-kinds", order: 4, label: () => "打开其他服务" },
+              PanesPickerButton,
+            ),
+          );
+        }
+        return off;
+      });
     }
 
     /**
@@ -1777,7 +1844,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   padding: 24px; text-align: center; font-size: 13px; color: var(--pw-text-dim);
 }
-/* 空态：一句话 + 一颗按钮，居中。右上角那枚「＋」跟格子标签栏里那枚同一个位置感 */
+/* 空态：一句话 + 一颗按钮，居中。「＋」本体在侧栏底栏，这颗只是就近再给一条路 */
 .pw-empty {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 12px; padding: 24px;
@@ -1785,12 +1852,6 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 }
 .pw-empty-text { font-size: 13px; color: var(--pw-text-dim); }
 .pw-empty-btn { flex: none; }
-.pw-stage-add {
-  position: absolute; top: 6px; right: 8px; z-index: 10;
-  width: 26px; height: 26px; display: grid; place-items: center; cursor: pointer;
-  color: var(--pw-text-dim); background: transparent; border: 0; border-radius: 6px;
-}
-.pw-stage-add:hover { color: var(--pw-text); background: var(--pw-tab-hover); }
 /* 格子：**没有外框、没有圆角**。格与格之间只剩分割线那一根 1px 线——舞台底与格子底
    是同一个 --pw-bg，中间 6px 热区里露出来的也是它，缝本身看不出来 */
 .pw-pane {
@@ -1829,12 +1890,6 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 }
 .pw-tab:hover .pw-tab-close, .pw-tab.is-active .pw-tab-close { opacity: 0.7; }
 .pw-tab-close:hover { opacity: 1; background: var(--pw-tab-hover); }
-.pw-add {
-  flex: none; width: 26px; height: 26px; margin: 3px 4px 3px 2px;
-  display: grid; place-items: center; cursor: pointer; border-radius: 6px;
-  color: var(--pw-text-dim); background: transparent; border: 0;
-}
-.pw-add:hover { color: var(--pw-text); background: var(--pw-tab-hover); }
 /* 内容层：全部 iframe 与组件容器的**唯一**父节点。谁都不换父、key 只增不动——
    搬动一个 iframe 的 DOM 位置等于让它整个重新加载，见 orderTabs 那段注释 */
 .pw-layer { position: absolute; inset: 0; pointer-events: none; }
@@ -2301,7 +2356,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const nextId = React.useCallback(() => `n${seedRef.current++}`, []);
 
       /**
-       * 开「＋」弹窗。三处共用：格子标签栏右端那枚、空态右上角那枚、空态中央那颗按钮。
+       * 开「＋」弹窗。两处共用：侧栏底栏那枚「＋」（隔着 `workbenchBus` 发信号过来）、
+       * 空态中央那颗按钮。
        *
        * 打开这一刻正是人要看「有哪些窗格」的时刻，顺手重拉一次清单——实例跑着的时候
        * attach 进来的插件不刷新页面也看得见。
@@ -2310,6 +2366,16 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         pullKinds();
         setPicking(true);
       }, [pullKinds]);
+
+      // 侧栏底栏那枚「＋」按下就发一条信号过来。它跟画布是两个座位上的两个组件，没有
+      // 共同的 React 祖先，props 传不过去——见 workbenchBus 那段
+      React.useEffect(
+        () =>
+          workbenchBus.subscribe((topic) => {
+            if (topic === OPEN_PICKER) openPicker();
+          }),
+        [openPicker],
+      );
 
       // ── 存档 ────────────────────────────────────────────────────────────
       const save = React.useCallback(() => {
@@ -2551,7 +2617,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
             ? h(
                 "div",
                 { className: "pw-empty" },
-                h("div", { className: "pw-empty-text" }, "还没有窗格，点右上「＋」添加"),
+                h("div", { className: "pw-empty-text" }, "还没有窗格，点左下角「＋ 打开其他服务」添加"),
                 h(
                   primitives.Button ?? "button",
                   {
@@ -2563,22 +2629,6 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                   },
                   "添加窗格",
                 ),
-              )
-            : null,
-          // 右上角那枚「＋」：**只在空态出现**。平时它住在每个格子标签栏的右端（那本来就是
-          // 右上角），空态下一个格子都没有、得有人接住它。两条合起来的效果是「顶部永远有
-          // 一枚＋」——这正是空态那句提示里让人去点的东西
-          emptyStage
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  className: "pw-stage-add",
-                  title: "打开其他服务",
-                  "aria-haspopup": "dialog",
-                  onClick: openPicker,
-                },
-                ICON_PLUS,
               )
             : null,
           // 格子的框与标题栏。按布局树的顺序画——里面没有 iframe，随便换位置。
@@ -2618,18 +2668,6 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                       },
                     });
                   }),
-                ),
-                // 「＋」就摆在标签栏右端：离要放窗格的地方最近，也不必再绕一趟 postMessage
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "pw-add",
-                    title: "打开其他服务",
-                    "aria-haspopup": "dialog",
-                    onClick: openPicker,
-                  },
-                  ICON_PLUS,
                 ),
               ),
             ),
@@ -3066,13 +3104,14 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       });
 
       if (paneKind === WORKBENCH_KIND) {
-        // 工作台页：左边就是原生侧栏本体，底栏照挂模式切换钮（这回是切回普通界面）
-        registerFooterBar(ctx);
+        // 工作台页：左边就是原生侧栏本体，底栏挂模式切换钮（这回是切回普通界面）
+        // 与全页唯一那枚「＋ 打开其他服务」
+        registerFooterBar(ctx, true);
         installWorkbench(ctx);
         return;
       }
       if (paneKind === null) {
-        registerFooterBar(ctx);
+        registerFooterBar(ctx, false);
         // 普通界面把「第三方业务窗格」挂成「对话 / 轨迹」旁边的原生视图页签，
         // 优先组件形态、没有组件才 iframe。见 registerNativeViews
         registerNativeViews(ctx);
@@ -3098,6 +3137,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       mergeKinds,
       createWorkspaceSync,
       greetFrame,
+      // 侧栏那枚「＋」跟画布之间的信号线：门禁靠它验「按下真的会开弹窗」
+      workbenchBus,
+      OPEN_PICKER,
       createViewHub,
       createTitleBoard,
       computeLayout,

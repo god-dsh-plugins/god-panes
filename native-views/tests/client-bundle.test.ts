@@ -88,6 +88,11 @@ interface WorkbenchInternals {
     current: () => unknown;
   };
   greetFrame: (win: unknown) => void;
+  workbenchBus: {
+    emit: (topic: string) => void;
+    subscribe: (fn: (topic: string) => void) => () => void;
+  };
+  OPEN_PICKER: string;
   createViewHub: () => {
     attach: (service: unknown) => () => void;
     list: () => unknown[];
@@ -879,9 +884,11 @@ function applyWorkbench(hostRequire: (name: string) => unknown = fakeHostRequire
   injected: unknown[];
   specs: Record<string, unknown>[];
   seats: { spec: Record<string, unknown>; component: (props: unknown) => unknown }[];
+  internals: WorkbenchInternals;
   css: string;
 } {
   const styles: { textContent?: string }[] = [];
+  const windowOut: Record<string, unknown>[] = [];
   const registered = loadBundle(
     "?pane=workbench",
     false,
@@ -893,6 +900,8 @@ function applyWorkbench(hostRequire: (name: string) => unknown = fakeHostRequire
         },
       },
     },
+    [],
+    windowOut,
   );
   const exports = registered?.factory(hostRequire) ?? {};
   const injected: unknown[] = [];
@@ -925,7 +934,15 @@ function applyWorkbench(hostRequire: (name: string) => unknown = fakeHostRequire
     },
   };
   (exports["apply"] as (c: unknown) => void)(ctx);
-  return { injected, specs, seats, css: styles.map((one) => one.textContent ?? "").join("\n") };
+  const internals = windowOut[0]?.["__godPanesWorkbench"] as WorkbenchInternals | undefined;
+  if (internals === undefined) throw new Error("bundle 没挂出 window.__godPanesWorkbench");
+  return {
+    injected,
+    specs,
+    seats,
+    internals,
+    css: styles.map((one) => one.textContent ?? "").join("\n"),
+  };
 }
 
 describe("?pane=workbench 画布住 shell.overlay，conversation 座只放空占位", () => {
@@ -984,10 +1001,70 @@ describe("?pane=workbench 画布住 shell.overlay，conversation 座只放空占
     expect(seat?.["children"]).toBeUndefined();
   });
 
-  it("工作台页照挂模式切换钮（这回是切回普通界面），但不挂「＋」", () => {
+  // 「＋」早先在每个格子标签栏的右端、外加空态右上角一枚——格子一多，同一枚按钮就在屏幕上
+  // 出现四五次，做的却是同一件事。收进侧栏底栏之后全页只此一枚，位置固定。
+  it("工作台页的底栏两枚：「＋」排在模式切换之前", () => {
     const { specs } = applyWorkbench();
     const footer = specs.filter((one) => one["name"] === "sidebar.footer.action");
-    expect(footer.map((one) => one["id"])).toEqual(["panes-mode"]);
+    expect(footer.map((one) => one["id"])).toEqual(["panes-mode", "panes-open-kinds"]);
+    // 显示顺序看 order，不看注册顺序
+    const byId = new Map(footer.map((one) => [one["id"], one["order"]]));
+    expect(byId.get("panes-open-kinds")).toBe(4);
+    expect(byId.get("panes-mode")).toBe(5);
+  });
+
+  it("普通界面一枚「＋」都不给——那一页没有画布来接这条信号", () => {
+    const registered = loadBundle("");
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const ids: unknown[] = [];
+    (exports["apply"] as (ctx: unknown) => void)({
+      slots: {
+        inject: (_name: string, factory: () => unknown): void => {
+          factory();
+        },
+        register: (spec: Record<string, unknown>): (() => void) => {
+          ids.push(spec["id"]);
+          return (): void => {};
+        },
+      },
+      inject: (): void => {},
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {}, ids: [], current: null }), subscribe: () => (): void => {} },
+        open: (): void => {},
+      },
+      layout: { openDetails: (): void => {} },
+      effect: (factory: () => unknown): void => {
+        factory();
+      },
+    });
+    expect(ids).toEqual(["panes-mode"]);
+  });
+
+  it("按下侧栏那枚「＋」就发一条 open-picker——它跟画布没有共同的 React 祖先", () => {
+    const { seats, internals } = applyWorkbench(recordingHostRequire);
+    const picker = seats.find((one) => one.spec["id"] === "panes-open-kinds");
+    expect(picker).toBeDefined();
+    const heard: string[] = [];
+    const off = internals.workbenchBus.subscribe((topic) => heard.push(topic));
+
+    const rendered = picker?.component({ wide: true }) as {
+      props: Record<string, unknown>;
+      children: unknown[];
+    };
+    expect(rendered.props["className"]).toBe("panes-add panes-add-wide");
+    (rendered.props["onClick"] as () => void)();
+    expect(heard).toEqual([internals.OPEN_PICKER]);
+
+    // 收起成轨时是圆形纯图标钮，同一条信号
+    const narrow = picker?.component({}) as { props: Record<string, unknown> };
+    expect(narrow.props["className"]).toBe("panes-add");
+    (narrow.props["onClick"] as () => void)();
+    expect(heard.length).toBe(2);
+
+    // 退订之后不再收；没有订阅者时 emit 什么都不发生，也不炸（画布还没挂上就是这情形）
+    off();
+    expect(() => internals.workbenchBus.emit(internals.OPEN_PICKER)).not.toThrow();
+    expect(heard.length).toBe(2);
   });
 });
 
