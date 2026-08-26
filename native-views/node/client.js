@@ -1152,9 +1152,51 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         );
       };
 
-      // 等 DOM 稳定再画。页签在 hero 相位下整块不渲染，而 installSkipHero 要等会话列表
-      // 就绪才跳得过去——早画一次会把一堆「断了」摆在人脸上，全是误报。
-      window.setTimeout(draw, 1500);
+      drawWhenReady(draw);
+    }
+
+    /**
+     * 等界面真的长出来再画头一遍自检报告。
+     *
+     * **判据是「视图页签出现了没有」，不是一个定死的秒数。** 早先这里写的是
+     * `setTimeout(draw, 1500)`，实测首帧稳定画出「1 条对不上」——那 1.5 秒早于
+     * `installSkipHero` 跳过 hero：hero 相位下页签整块不渲染，于是「视图页签」那条当场
+     * 报断，点一下「重新检查」或刷新就全绿。**一个升级后用来发现界面变了的工具，自己
+     * 先给了个假警报**，那是最糟的一种坏法——人会开始不信这张表。
+     *
+     * 定时器改不好这件事：`installSkipHero` 要等会话列表就绪才跳得过去，而那中间可能隔着
+     * 一次冷启动、一次列表拉取；调大秒数只是把假警报的概率往下压，压不到零。盯 DOM 才是
+     * 判据本身——页签一出现就画。
+     *
+     * 8 秒兜底照画：一个有内容的会话都没有时（全新实例）页签永远不会出现，那时该让人看见
+     * 报告并自己判断，而不是对着空白等下去。
+     *
+     * @param {() => void} draw 画报告
+     */
+    function drawWhenReady(draw) {
+      const ready = () => document.querySelectorAll(S["视图页签"]).length > 0;
+      if (ready()) {
+        draw();
+        return;
+      }
+      let done = false;
+      // 两个都用 let 后赋值：兜底定时器在测试替身里是**同步**跑掉的，写成 const 的话
+      // finish 会在 TDZ 里读到它们，当场 ReferenceError
+      let observer = null;
+      let timer = null;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (observer !== null) observer.disconnect();
+        if (timer !== null) window.clearTimeout(timer);
+        draw();
+      };
+      observer = new MutationObserver(() => {
+        if (ready()) finish();
+      });
+      // 页签是整块子树被插进来的，childList 就够；不必收 attributes
+      observer.observe(document.body, { subtree: true, childList: true });
+      timer = window.setTimeout(finish, 8000);
     }
 
     // ══ 工作台（?pane=workbench）═══════════════════════════════════════════════

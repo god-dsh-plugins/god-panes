@@ -151,6 +151,7 @@ function loadBundle(
     setInterval(): number {
       return 0;
     },
+    clearTimeout(): void {},
     getComputedStyle: () => ({ getPropertyValue: () => "16px" }),
     HTMLTextAreaElement: { prototype: {} },
     ...windowExtra,
@@ -472,6 +473,56 @@ describe("client bundle", () => {
         "@deepseek-ai/dsh-client-ui-primitives",
       ]),
     );
+  });
+
+  // 实测撞到的假警报：首帧稳定画出「1 条对不上」，点一下「重新检查」或刷新就全绿。
+  // 老写法是 setTimeout(draw, 1500)，而那 1.5 秒早于 installSkipHero 跳过 hero——hero
+  // 相位下页签整块不渲染，「视图页签」那条当场报断。一个升级后用来发现界面变了的工具，
+  // 自己先给了个假警报，人会开始不信这张表。判据改成盯 DOM：页签一出现就画。
+  it("自检报告等视图页签出现了才画头一遍，不拿 hero 相位当「断了」", () => {
+    const body = makeElement();
+    const tabs: { className: string; click: () => void }[] = [];
+    const observed: Observed[] = [];
+    const registered = loadBundle(
+      "?pane=contract",
+      false, // 不放行定时器：这一条要验的正是「没到点、也没有页签时不画」
+      {},
+      {
+        body,
+        querySelectorAll: (selector: string): unknown[] =>
+          selector === 'div[class*="_tabs"] > button' ? tabs : [],
+      },
+      observed,
+    );
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+
+    const report = (body["children"] as { className?: string; children?: unknown[] }[]).find(
+      (el) => el.className === "panes-contract",
+    );
+    expect(report).toBeDefined();
+    // 页签还没出现（hero 相位）——报告壳在，但一个字都还没画
+    expect(report?.children?.length).toBe(0);
+
+    // 跳过 hero 之后页签长出来了，盯 DOM 那条当场收网
+    tabs.push({ className: "", click: (): void => {} }, { className: "", click: (): void => {} });
+    const watch = observed.at(-1);
+    // 页签是整块子树被插进来的，childList 就够；不必收 attributes
+    expect(watch?.options).toEqual({ subtree: true, childList: true });
+    watch?.fire();
+    expect((report?.children?.length ?? 0) > 0).toBe(true);
+  });
+
+  it("一个有内容的会话都没有时 8 秒兜底照画，不让人对着空白等下去", () => {
+    const body = makeElement();
+    // runTimers：把兜底定时器同步跑掉，模拟「等了 8 秒页签还是没出现」
+    const registered = loadBundle("?pane=contract", true, {}, { body });
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+    const report = (body["children"] as { className?: string; children?: unknown[] }[]).find(
+      (el) => el.className === "panes-contract",
+    );
+    expect((report?.children?.length ?? 0) > 0).toBe(true);
   });
 
   it("拿不到 primitives 也要能 apply——那一整批是可有可无的，不该炸掉整个插件", () => {
