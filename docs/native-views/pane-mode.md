@@ -299,15 +299,21 @@ iframe），所以不必再区分 `window.top` 与 `window.location`。收起成
 
 ### 有些条目要先问「此刻适不适用」
 
-DOM 那一节里有两条**互为镜像**，各自只在一种侧栏状态下在场：
+DOM 那一节里有三条不是「永远该在」的：
 
 | 条目 | `applies` | 什么时候在场 |
 |---|---|---|
 | `[class*="_collapsed"]` | `sidebarClosed` | 侧栏**收起**成轨时 |
 | `[data-side="sidebar"]` | `sidebarOpen` | 侧栏**展开**时（一收起宿主就整个不渲染那条拖拽把手） |
+| `div[data-side]` | `anyColumnHandle` | 侧栏展开**或**详情列打开时——两条把手是**一起有无**的一族，两列都收着就一枚都没有 |
 
-判据是 AppFrame 往 `.frame` 上挂的 `data-sidebar-collapsed`（`DOM_APPLIES` 那张表）。不适用
-的那条在报告里是**灰的「不适用」，不计入红条**；适用却找不到才是红的「断了」。
+前两条互为镜像；第三条是它俩的并集。判据全是 AppFrame 往 `.frame` 上挂的那两个折叠标记
+（`data-sidebar-collapsed` / `data-details-collapsed`，**收起时才有这个属性**），集中在
+`DOM_APPLIES` 那张表里。不适用的那条在报告里是**灰的「不适用」，不计入红条**；适用却找不
+到才是红的「断了」。
+
+**「收起」不只是人点的**：视口窄于 `SIDEBAR_AUTO_COLLAPSE` 时宿主会自动收侧栏，而工作台
+里每一格都是个不宽的 iframe——自检那一格默认就是两列全收着，三条里有两条本就不在场。
 
 > **这套判据是一次假警报换来的。** 两条早先只标了个笼统的 `stateful`（「不在也别算断」），
 > 于是自检格里「侧栏那道缝」**永远**显示「不在」——那一格是个不宽的 iframe，宿主按视口宽度

@@ -554,11 +554,24 @@ describe("client bundle", () => {
   // ——早先那条只标了个笼统的「状态相关、不在也别算断」，于是宿主真把它删了也永远红不
   // 起来，探针等于没装。现在按状态问一句：侧栏展开着才验它。
   it("侧栏收起时「那道缝」判不适用；展开却找不到才算断", () => {
-    /** 造一份假 DOM：AppFrame 在场，按参数决定侧栏收没收起、把手在不在 */
-    const probe = (collapsed: boolean, handles: number): Record<string, unknown> => {
-      const frame = {
-        hasAttribute: (name: string): boolean => name === "data-sidebar-collapsed" && collapsed,
-      };
+    /**
+     * 造一份假 DOM：AppFrame 在场，按参数决定两列各自收没收起、两种把手各有几枚。
+     *
+     * 判据全在 `.frame` 上那两个折叠标记——**收起时才有那个属性**，跟宿主一致。
+     */
+    const probe = (opts: {
+      sidebar?: "open" | "closed";
+      details?: "open" | "closed";
+      /** `[data-side="sidebar"]` 命中几枚 */
+      sidebarHandles?: number;
+      /** `div[data-side]` 命中几枚（两条把手合起来） */
+      anyHandles?: number;
+    }): Record<string, unknown> => {
+      const collapsed = new Set<string>();
+      if ((opts.sidebar ?? "closed") === "closed") collapsed.add("data-sidebar-collapsed");
+      if ((opts.details ?? "closed") === "closed") collapsed.add("data-details-collapsed");
+      const frame = { hasAttribute: (name: string): boolean => collapsed.has(name) };
+      const many = (n: number): unknown[] => Array.from({ length: n }, () => ({}));
       const body = makeElement();
       return {
         body,
@@ -566,7 +579,8 @@ describe("client bundle", () => {
           selector === 'div[class*="_frame"]' ? frame : null,
         querySelectorAll: (selector: string): unknown[] => {
           if (selector === 'div[class*="_frame"]') return [frame];
-          if (selector === '[data-side="sidebar"]') return Array.from({ length: handles }, () => ({}));
+          if (selector === '[data-side="sidebar"]') return many(opts.sidebarHandles ?? 0);
+          if (selector === "div[data-side]") return many(opts.anyHandles ?? opts.sidebarHandles ?? 0);
           if (selector === 'div[class*="_tabs"] > button') return [{ className: "", click: (): void => {} }];
           return [];
         },
@@ -593,17 +607,72 @@ describe("client bundle", () => {
     };
 
     // 侧栏收起：把手本就不在，判「不适用」、灰、不算断
-    expect(stateOf(probe(true, 0), "侧栏那道缝")).toBe("不适用|c-state skip");
+    expect(stateOf(probe({ sidebar: "closed" }), "侧栏那道缝")).toBe("不适用|c-state skip");
     // 同一状态下「侧栏折叠标记」正好是镜像——它此刻才是该验的那条
-    expect(stateOf(probe(true, 0), "侧栏折叠标记")).toBe("断了|c-state bad");
+    expect(stateOf(probe({ sidebar: "closed" }), "侧栏折叠标记")).toBe("断了|c-state bad");
     // 侧栏展开却找不到把手：这才是真断了
-    expect(stateOf(probe(false, 0), "侧栏那道缝")).toBe("断了|c-state bad");
+    expect(stateOf(probe({ sidebar: "open" }), "侧栏那道缝")).toBe("断了|c-state bad");
     // 展开且在场
-    expect(stateOf(probe(false, 1), "侧栏那道缝")).toBe("在|c-state ok");
+    expect(stateOf(probe({ sidebar: "open", sidebarHandles: 1 }), "侧栏那道缝")).toBe("在|c-state ok");
 
     // 中列锚点没有 applies：窗格模式收列用的是 display: none，被收掉的元素照样在
     // querySelectorAll 里，所以它没有「此刻不适用」这种状态，找不到就是真断了
-    expect(stateOf(probe(true, 0), "中列锚点")).toBe("断了|c-state bad");
+    expect(stateOf(probe({ sidebar: "closed" }), "中列锚点")).toBe("断了|c-state bad");
+  });
+
+  // 老探针「列宽拖拽把手」（`div[data-side]`，窗格模式要夺掉它的交互那条）同一根因：
+  // **两条把手是一起有无的一族**——侧栏那条只在侧栏展开时渲染、详情那条只在详情列打开时
+  // 渲染，而自检那一格是个窄 iframe，两列默认都收着，宿主一枚都不画。
+  it("两列都收着时「列宽拖拽把手」判不适用，任一列开着就该验得到", () => {
+    /** 四种开合组合 × 命中几枚把手 */
+    const frameWith = (
+      sidebar: "open" | "closed",
+      details: "open" | "closed",
+      handles: number,
+    ): Record<string, unknown> => {
+      const collapsed = new Set<string>();
+      if (sidebar === "closed") collapsed.add("data-sidebar-collapsed");
+      if (details === "closed") collapsed.add("data-details-collapsed");
+      const frame = { hasAttribute: (name: string): boolean => collapsed.has(name) };
+      const body = makeElement();
+      return {
+        body,
+        querySelector: (selector: string): unknown =>
+          selector === 'div[class*="_frame"]' ? frame : null,
+        querySelectorAll: (selector: string): unknown[] => {
+          if (selector === 'div[class*="_frame"]') return [frame];
+          if (selector === "div[data-side]") return Array.from({ length: handles }, () => ({}));
+          if (selector === 'div[class*="_tabs"] > button') return [{ className: "", click: (): void => {} }];
+          return [];
+        },
+      };
+    };
+    const handleRow = (documentExtra: Record<string, unknown>): string => {
+      const registered = loadBundle("?pane=contract", true, {}, documentExtra);
+      const exports = registered?.factory(fakeHostRequire) ?? {};
+      (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+      const body = documentExtra["body"] as { children: { className?: string; children?: unknown[] }[] };
+      const report = body.children.find((el) => el.className === "panes-contract");
+      for (const node of (report?.children ?? []) as { children?: unknown[] }[]) {
+        for (const tr of (node.children ?? []) as { children?: unknown[] }[]) {
+          const cells = (tr.children ?? []) as { className?: string; textContent?: string }[];
+          if (cells.length === 4 && cells[1]?.textContent === "列宽拖拽把手") {
+            return `${cells[0]?.textContent ?? ""}|${cells[0]?.className ?? ""}`;
+          }
+        }
+      }
+      throw new Error("报告里没有「列宽拖拽把手」那一行");
+    };
+
+    // 两列都收着：宿主一枚都不画，这条此刻没在验什么
+    expect(handleRow(frameWith("closed", "closed", 0))).toBe("不适用|c-state skip");
+    // 任一列开着就该有
+    expect(handleRow(frameWith("open", "closed", 1))).toBe("在|c-state ok");
+    expect(handleRow(frameWith("closed", "open", 1))).toBe("在|c-state ok");
+    expect(handleRow(frameWith("open", "open", 2))).toBe("在|c-state ok");
+    // 开着却一枚都找不到：这才是真断了——探针不能永远红不起来
+    expect(handleRow(frameWith("open", "closed", 0))).toBe("断了|c-state bad");
+    expect(handleRow(frameWith("closed", "open", 0))).toBe("断了|c-state bad");
   });
 
   it("一个有内容的会话都没有时 8 秒兜底照画，不让人对着空白等下去", () => {

@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
       { key: "侧栏列", selector: 'div[class*="_sidebarCol"]', purpose: "内容格要连它一起收掉（一格里只留一列）" },
       { key: "会话页头", selector: 'div[class*="_centerCol"] header[class*="_header"]', purpose: "内容格要收掉它（格子自己的标题栏已经写了类型）。注意是 header 标签不是 div" },
       { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容" },
-      { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管" },
+      { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管。两条把手一起有无：侧栏那条只在侧栏展开时渲染、详情那条只在详情列打开时渲染，两列都收着就一枚都没有", applies: "anyColumnHandle" },
       { key: "侧栏那道缝", selector: '[data-side="sidebar"]', purpose: "工作台把自己那套分割线视觉画在它身上（宿主只给了一条 8px 的透明热区，没有任何视觉）。吃的是宿主一条未公开的 data 属性，得有探针。侧栏一收起宿主就整个不渲染它，所以只在展开时才验", applies: "sidebarOpen" },
       { key: "侧栏底部按钮排", selector: 'div[class*="_footerActions"]', purpose: "模式切换钮塞在这儿，且要把它从 row 覆盖成 column" },
       { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏收起成轨时模式切换钮要跟着收成纯图标，判据只能是这个类", applies: "sidebarClosed" },
@@ -169,19 +169,25 @@ window.__ModuleLoader__.load({
     const S = Object.fromEntries(DOM_CONTRACT.map((item) => [item.key, item.selector]));
 
     /**
-     * 侧栏此刻是展开还是收起。判据是 AppFrame 往 `.frame` 上挂的
-     * `data-sidebar-collapsed`——收起时才有这个属性。
+     * 侧栏 / 详情列此刻是开着还是收着。判据是 AppFrame 往 `.frame` 上挂的那两个折叠标记
+     * （`data-sidebar-collapsed` / `data-details-collapsed`）——**收起时才有这个属性**。
      *
-     * 注意「收起」不只是人点的：视口窄于 `SIDEBAR_AUTO_COLLAPSE` 时宿主会**自动**收，
-     * 而工作台里的每一格都是个不宽的 iframe，自检那一格默认就是收起态。
+     * 注意「收起」不只是人点的：视口窄于 `SIDEBAR_AUTO_COLLAPSE` 时宿主会**自动**把侧栏
+     * 收成轨，而工作台里的每一格都是个不宽的 iframe——自检那一格默认就是两列全收着。
      *
+     * @param {string} attribute 那两个标记之一
      * @returns {"open" | "closed" | "unknown"} 认不出 AppFrame 时是 unknown
      */
-    function sidebarState() {
+    function frameColumnState(attribute) {
       const frame = document.querySelector(S["AppFrame"]);
       if (frame === null || frame === undefined) return "unknown";
-      return frame.hasAttribute?.("data-sidebar-collapsed") === true ? "closed" : "open";
+      return frame.hasAttribute?.(attribute) === true ? "closed" : "open";
     }
+
+    /** 侧栏此刻开着没有 */
+    const sidebarState = () => frameColumnState("data-sidebar-collapsed");
+    /** 详情列此刻开着没有 */
+    const detailsState = () => frameColumnState("data-details-collapsed");
 
     /**
      * 「这一条此刻适不适用」的判据表，`DOM_CONTRACT` 的 `applies` 指向它。
@@ -200,6 +206,9 @@ window.__ModuleLoader__.load({
     const DOM_APPLIES = {
       sidebarOpen: () => sidebarState() === "open",
       sidebarClosed: () => sidebarState() === "closed",
+      // 两条列宽把手是**一起有无**的一族：侧栏那条只在侧栏展开时渲染，详情那条只在详情列
+      // 打开时渲染。两列都收着的时候宿主一枚都不画——那正是窄 iframe 的默认样子
+      anyColumnHandle: () => sidebarState() === "open" || detailsState() === "open",
     };
 
     /** 三列各自的选择器。AppFrame 那三列没有 data 属性，只能认 CSS module 的语义类名 */
