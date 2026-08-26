@@ -750,58 +750,77 @@ describe("client bundle", () => {
     expect(hiddenBy(css, `${ACTIVE} ${SEAT}`)).toBe(false);
   });
 
+  /** 造一份假 DOM：相位由 data-phase 说了算，选择器行 / 视图页签各命中几枚由参数定 */
+  const phaseProbe = (
+    phase: string | null,
+    counts: { rows?: number; tabs?: number } = {},
+  ): Record<string, unknown> => {
+    const frame = { hasAttribute: (): boolean => true };
+    const root =
+      phase === null
+        ? null
+        : { getAttribute: (name: string): string | null => (name === "data-phase" ? phase : null) };
+    const body = makeElement();
+    return {
+      body,
+      querySelector: (selector: string): unknown => {
+        if (selector === 'div[class*="_frame"]') return frame;
+        if (selector === "[data-phase]") return root;
+        return null;
+      },
+      querySelectorAll: (selector: string): unknown[] => {
+        if (selector === 'div[class*="_frame"]') return [frame];
+        if (selector === "[data-phase]") return root === null ? [] : [root];
+        if (selector === ROW) return Array.from({ length: counts.rows ?? 0 }, () => ({}));
+        if (selector === 'div[class*="_tabs"] > button') {
+          return Array.from({ length: counts.tabs ?? 0 }, () => ({
+            className: "",
+            click: (): void => {},
+          }));
+        }
+        return [];
+      },
+    };
+  };
+  /** 跑一遍自检，把报告里某一行的状态文字掏出来 */
+  const phaseStateOf = (documentExtra: Record<string, unknown>, key: string): string => {
+    const registered = loadBundle("?pane=contract", true, {}, documentExtra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+    const body = documentExtra["body"] as { children: { className?: string; children?: unknown[] }[] };
+    const report = body.children.find((el) => el.className === "panes-contract");
+    for (const node of (report?.children ?? []) as { children?: unknown[] }[]) {
+      for (const tr of (node.children ?? []) as { children?: unknown[] }[]) {
+        const cells = (tr.children ?? []) as { className?: string; textContent?: string }[];
+        if (cells.length === 4 && cells[1]?.textContent === key) {
+          return `${cells[0]?.textContent ?? ""}|${cells[0]?.className ?? ""}`;
+        }
+      }
+    }
+    throw new Error(`报告里没有「${key}」那一行`);
+  };
+
   // 跟「侧栏那道缝」同一个道理：hero 那套形状只有空白会话才在场，不按状态问一句，自检里
   // 它要么永远红、要么永远绿——两种都等于没装探针。
   it("hero 相位才验「hero 选择器行」，active 时判不适用", () => {
-    /** 造一份假 DOM：相位由 data-phase 说了算，选择器行命中几枚由参数定 */
-    const probe = (phase: string | null, rows: number): Record<string, unknown> => {
-      const frame = { hasAttribute: (): boolean => true };
-      const root =
-        phase === null
-          ? null
-          : { getAttribute: (name: string): string | null => (name === "data-phase" ? phase : null) };
-      const body = makeElement();
-      return {
-        body,
-        querySelector: (selector: string): unknown => {
-          if (selector === 'div[class*="_frame"]') return frame;
-          if (selector === "[data-phase]") return root;
-          return null;
-        },
-        querySelectorAll: (selector: string): unknown[] => {
-          if (selector === 'div[class*="_frame"]') return [frame];
-          if (selector === "[data-phase]") return root === null ? [] : [root];
-          if (selector === ROW) return Array.from({ length: rows }, () => ({}));
-          if (selector === 'div[class*="_tabs"] > button') return [{ className: "", click: (): void => {} }];
-          return [];
-        },
-      };
-    };
-    /** 跑一遍自检，把报告里某一行的状态文字掏出来 */
-    const stateOf = (documentExtra: Record<string, unknown>, key: string): string => {
-      const registered = loadBundle("?pane=contract", true, {}, documentExtra);
-      const exports = registered?.factory(fakeHostRequire) ?? {};
-      (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
-      const body = documentExtra["body"] as { children: { className?: string; children?: unknown[] }[] };
-      const report = body.children.find((el) => el.className === "panes-contract");
-      for (const node of (report?.children ?? []) as { children?: unknown[] }[]) {
-        for (const tr of (node.children ?? []) as { children?: unknown[] }[]) {
-          const cells = (tr.children ?? []) as { className?: string; textContent?: string }[];
-          if (cells.length === 4 && cells[1]?.textContent === key) {
-            return `${cells[0]?.textContent ?? ""}|${cells[0]?.className ?? ""}`;
-          }
-        }
-      }
-      throw new Error(`报告里没有「${key}」那一行`);
-    };
-
     // 有对话流：hero 那一套本就不渲染，这条此刻没在验什么
-    expect(stateOf(probe("active", 0), "hero 选择器行")).toBe("不适用|c-state skip");
+    expect(phaseStateOf(phaseProbe("active", { tabs: 1 }), "hero 选择器行")).toBe("不适用|c-state skip");
     // 空白会话却找不到那一行：这才是真断了——探针不能永远红不起来
-    expect(stateOf(probe("hero", 0), "hero 选择器行")).toBe("断了|c-state bad");
-    expect(stateOf(probe("hero", 1), "hero 选择器行")).toBe("在|c-state ok");
+    expect(phaseStateOf(phaseProbe("hero"), "hero 选择器行")).toBe("断了|c-state bad");
+    expect(phaseStateOf(phaseProbe("hero", { rows: 1 }), "hero 选择器行")).toBe("在|c-state ok");
     // 相位根本身没有 applies：它任何时候都该在，找不到就是宿主换了写法
-    expect(stateOf(probe(null, 0), "会话相位根")).toBe("断了|c-state bad");
+    expect(phaseStateOf(phaseProbe(null), "会话相位根")).toBe("断了|c-state bad");
+  });
+
+  // 镜像的那一条：页签**只在 active 相位渲染**（宿主 ConversationSession.tsx:77 那句
+  // hideChrome = blank && composerPhase === 'blank'——hero 与 settling 都满足它，整个
+  // <header> 连页签一起隐掉）。放宽 installSkipHero 的判据之后，空白会话下新开的自检格
+  // 会老老实实停在 hero，那时报「视图页签断了」纯属自己造的假警报。
+  it("active 相位才验「视图页签」，hero 下判不适用", () => {
+    expect(phaseStateOf(phaseProbe("hero"), "视图页签")).toBe("不适用|c-state skip");
+    expect(phaseStateOf(phaseProbe("active", { tabs: 2 }), "视图页签")).toBe("在|c-state ok");
+    // 有对话流却一个页签都找不到：这才是真断了。轨迹格会静默显示对话内容，这条得红得起来
+    expect(phaseStateOf(phaseProbe("active"), "视图页签")).toBe("断了|c-state bad");
   });
 
   it("一个有内容的会话都没有时 8 秒兜底照画，不让人对着空白等下去", () => {

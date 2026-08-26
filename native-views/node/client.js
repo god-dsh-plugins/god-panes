@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
       { key: "详情列", selector: 'div[class*="_detailsCol"]', purpose: "「工具详情」窗格留这一列；工作台里它也是一张卡（开着才画边）" },
       { key: "侧栏列", selector: 'div[class*="_sidebarCol"]', purpose: "内容格要连它一起收掉（一格里只留一列）。**工作台不碰它的样式**——侧栏归宿主" },
       { key: "会话页头", selector: 'div[class*="_centerCol"] header[class*="_header"]', purpose: "内容格要收掉它（格子自己的标题栏已经写了类型）。注意是 header 标签不是 div" },
-      { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容" },
+      { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容。只有 active 相位才渲染：hero 与 settling 下宿主把整个 <header> 连页签一起隐掉", applies: "activePhase" },
       { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管。两条把手一起有无：侧栏那条只在侧栏展开时渲染、详情那条只在详情列打开时渲染，两列都收着就一枚都没有", applies: "anyColumnHandle" },
       { key: "侧栏那道缝", selector: '[data-side="sidebar"]', purpose: "工作台把自己那套分割线视觉画在它身上（宿主只给了一条 8px 的透明热区，没有任何视觉）。吃的是宿主一条未公开的 data 属性，得有探针。侧栏一收起宿主就整个不渲染它，所以只在展开时才验", applies: "sidebarOpen" },
       { key: "侧栏底部按钮排", selector: 'div[class*="_footerActions"]', purpose: "模式切换钮塞在这儿，且要把它从 row 覆盖成 column" },
@@ -232,6 +232,12 @@ window.__ModuleLoader__.load({
       // hero 那套东西只有空白会话才在场：发出第一句、相位转 active 之后宿主整块不渲染。
       // 那时候「找不到」不是断了，是这条此刻不适用
       heroPhase: () => conversationPhase() === "hero",
+      // 镜像的那一条，页签这类**页头里的东西**归它管。判据写 `=== "active"` 而不是
+      // 「非 hero」：宿主那句 `hideChrome = blank && composerPhase === 'blank'`
+      // （ui-conversation/skeleton/ConversationSession.tsx:77）在 hero **与 settling**
+      // 下都成立，整个 <header> 连页签一起隐掉——「非 hero」会把 settling 那一小会儿
+      // 算成该验，报一次转瞬即逝的红
+      activePhase: () => conversationPhase() === "active",
     };
 
     /** 三列各自的选择器。AppFrame 那三列没有 data 属性，只能认 CSS module 的语义类名 */

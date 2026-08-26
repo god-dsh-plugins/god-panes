@@ -409,18 +409,31 @@ iframe），所以不必再区分 `window.top` 与 `window.location`。收起成
 
 ### 有些条目要先问「此刻适不适用」
 
-DOM 那一节里有三条不是「永远该在」的：
+DOM 那一节里有五条不是「永远该在」的：
 
 | 条目 | `applies` | 什么时候在场 |
 |---|---|---|
 | `[class*="_collapsed"]` | `sidebarClosed` | 侧栏**收起**成轨时 |
 | `[data-side="sidebar"]` | `sidebarOpen` | 侧栏**展开**时（一收起宿主就整个不渲染那条拖拽把手） |
 | `div[data-side]` | `anyColumnHandle` | 侧栏展开**或**详情列打开时——两条把手是**一起有无**的一族，两列都收着就一枚都没有 |
+| `[class*="_heroWorkspaceRow"]` | `heroPhase` | **空白会话**（hero 相位）时——发出第一句相位转 active，hero 那套整块不渲染 |
+| `div[class*="_tabs"] > button` | `activePhase` | **有对话流**（active 相位）时 |
 
-前两条互为镜像；第三条是它俩的并集。判据全是 AppFrame 往 `.frame` 上挂的那两个折叠标记
-（`data-sidebar-collapsed` / `data-details-collapsed`，**收起时才有这个属性**），集中在
-`DOM_APPLIES` 那张表里。不适用的那条在报告里是**灰的「不适用」，不计入红条**；适用却找不
-到才是红的「断了」。
+前三条是一族，判据全是 AppFrame 往 `.frame` 上挂的那两个折叠标记
+（`data-sidebar-collapsed` / `data-details-collapsed`，**收起时才有这个属性**）：头两条互为
+镜像，第三条是它俩的并集。后两条是另一族，判据是会话根上的 `data-phase`（见「hero 相位」
+一节），也互为镜像。全部集中在 `DOM_APPLIES` 那张表里。不适用的那条在报告里是**灰的
+「不适用」，不计入红条**；适用却找不到才是红的「断了」。
+
+> **页签那条的判据写的是 `=== "active"`，不是「非 hero」。** 宿主那句
+> `hideChrome = blank && composerPhase === 'blank'`
+> （`ui-conversation/src/client/skeleton/ConversationSession.tsx:77`）在 hero **与
+> settling** 下都成立，整个 `<header>` 连页签一起隐掉；写成「非 hero」会把 settling 那一
+> 小会儿算成该验，报一次转瞬即逝的红。
+>
+> 它是**放宽 `installSkipHero` 判据的连带**：那之前自检格总会被拽到一个有内容的会话上，
+> 页签必然在场；现在空白会话下新开的自检格会老老实实停在 hero，不加这条 `applies` 就是
+> 一条自己造的假警报——正是下面那段注脚警告过的坏法。
 
 **「收起」不只是人点的**：视口窄于 `SIDEBAR_AUTO_COLLAPSE` 时宿主会自动收侧栏，而工作台
 里每一格都是个不宽的 iframe——自检那一格默认就是两列全收着，三条里有两条本就不在场。
@@ -463,8 +476,9 @@ DOM 那一节里有三条不是「永远该在」的：
 调大秒数解决不了：`installSkipHero` 要等会话列表就绪才跳得过去，中间可能隔着一次冷启动、
 一次列表拉取，加秒数只是把假警报的概率往下压、压不到零。盯 DOM 才是判据本身。
 
-兜底那 8 秒也不能省：一个有内容的会话都没有时（全新实例）页签永远不会出现，那时该让人
-看见报告并自己判断，而不是对着空白等下去。
+兜底那 8 秒也不能省：页签永远不会出现的情形是有的（全新实例一个有内容的会话都没有、或者
+这一格就停在 hero 相位），那时该让人看见报告并自己判断，而不是对着空白等下去。**那份报告
+里「视图页签」是灰的「不适用」而不是红的「断了」**——判据见上面那张 `applies` 表。
 
 ## 一个会崩整格的坑
 
