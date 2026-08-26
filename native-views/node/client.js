@@ -1516,8 +1516,19 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * 占位——不如干净地从默认布局起步。旧存档留在 localStorage 里，不删也不读。
      */
     const LAYOUT_KEY = "god-dsh-panes:layout:v2";
-    /** 分割线宽度（px）。CSS 与布局计算共读这一个值，别在样式里再写一遍 */
-    const DIVIDER = 6;
+    /**
+     * 卡片之间那道**沟**的宽度（px）。**CSS 与布局计算共读这一个值**，别在样式里再写一遍。
+     *
+     * 工作台照 VS Code 1.9x 的圆角布局：窗口底是更暗的一层，上面浮着一张张卡，卡与卡之间
+     * 留一道沟露出底色，四周也留同样的边距。这个数同时是三样东西——两格之间空多少、分割线
+     * 热区多宽、舞台离窗口边多远——**它们本来就该是同一个数**，分开写第一次改就会走样。
+     *
+     * > **这是一次「贴紧」的回退。** 上一版让两格边对边贴住、热区骑在交界上，那是照
+     * > 「一整块画布切开几片」的想法做的。用户看了 VS Code 新版的圆角布局之后拍板换成卡片
+     * > ——两种都成立，只是取的观感不同：贴紧强调「同一块地方」，卡片强调「各是一件东西」。
+     * > 这一段现在是**反复迭代的对象**，改这里，别在各处 CSS 里散着调。
+     */
+    const GAP = 8;
     /** 落点判定：离边多近算「往这边分割」，中间区域算「加为标签」 */
     const EDGE = 0.25;
     /**
@@ -1867,43 +1878,41 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         return;
       }
       const horizontal = node.dir === "row";
-      // **span 不扣 DIVIDER**：两格边对边贴住，交界就是那条分割位置。老写法把 6px 当成
-      // 实占宽度从两格之间扣掉，两格背景不一样时（星轨那种深蓝画布挨着对话格）中间就露出
-      // 一条 6px 的底色带——那不是设计，是布局翻译多算了一步。热区改成**骑**在交界上，
-      // 各吃 3px（它 z-index 在内容层之上，压住的是两格各自最边上那三像素）。
-      const span = horizontal ? rect.w : rect.h;
+      // **span 扣掉 GAP**：两格各是一张卡，中间留一道沟露出井色，分割线元素整条落在沟里。
+      // （上一版是两格贴紧、热区骑在交界上；改成卡片是用户照 VS Code 圆角布局拍的板，
+      // 见 GAP 那段。两种几何的差别就在这一行扣不扣。）
+      const span = (horizontal ? rect.w : rect.h) - GAP;
       const first = Math.max(0, span * node.ratio);
       const second = Math.max(0, span - first);
       // own = 这个 split 自己占的矩形，分割线拖拽要用它换算比例
       if (horizontal) {
-        const seam = rect.x + first;
         computeLayout(node.a, { x: rect.x, y: rect.y, w: first, h: rect.h }, panes, dividers);
-        dividers.push({ node, dir: "row", own: rect, rect: { x: seam - DIVIDER / 2, y: rect.y, w: DIVIDER, h: rect.h } });
-        computeLayout(node.b, { x: seam, y: rect.y, w: second, h: rect.h }, panes, dividers);
+        dividers.push({ node, dir: "row", own: rect, rect: { x: rect.x + first, y: rect.y, w: GAP, h: rect.h } });
+        computeLayout(node.b, { x: rect.x + first + GAP, y: rect.y, w: second, h: rect.h }, panes, dividers);
       } else {
-        const seam = rect.y + first;
         computeLayout(node.a, { x: rect.x, y: rect.y, w: rect.w, h: first }, panes, dividers);
-        dividers.push({ node, dir: "col", own: rect, rect: { x: rect.x, y: seam - DIVIDER / 2, w: rect.w, h: DIVIDER } });
-        computeLayout(node.b, { x: rect.x, y: seam, w: rect.w, h: second }, panes, dividers);
+        dividers.push({ node, dir: "col", own: rect, rect: { x: rect.x, y: rect.y + first, w: rect.w, h: GAP } });
+        computeLayout(node.b, { x: rect.x, y: rect.y + first + GAP, w: rect.w, h: second }, panes, dividers);
       }
     }
 
     /**
-     * 算出格子内容层该摆的位置：整格减掉标签栏。
+     * 算出格子内容层该摆的位置：整格减掉那 1px 卡边与标签栏。
      *
-     * **不再留边框那 1px。** 格子在 VS Code 风格里没有外框（格与格之间只剩分割线那根
-     * 1px 线），这里再让一像素就会在内容右下角各露一条底色缝——内容层的孩子是按 stage
-     * 坐标绝对定位的，跟格子那个 div 各画各的，对不上就是看得见的缝。
+     * **边框那 1px 要算回去**：格子是一张有边的卡（`.pw-pane` 的 `border` + `box-sizing:
+     * border-box`），而内容层的孩子是按 stage 坐标**绝对定位**的、跟卡片那个 div 各画各的
+     * ——不减掉边框就会盖住它，表现是卡的四条边被内容压掉一像素。
      *
      * @param {{x: number, y: number, w: number, h: number}} box 整格的矩形
      * @returns {{left: number, top: number, width: number, height: number}} 内容区
      */
     function bodyRect(box) {
+      const top = HEADER_H + 1;
       return {
-        left: box.x,
-        top: box.y + HEADER_H,
-        width: Math.max(0, box.w),
-        height: Math.max(0, box.h - HEADER_H),
+        left: box.x + 1,
+        top: box.y + top,
+        width: Math.max(0, box.w - 2),
+        height: Math.max(0, box.h - top - 1),
       };
     }
 
@@ -2024,14 +2033,30 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const style = document.createElement("style");
       style.textContent = `
 /* ── 一层自己的 token ──────────────────────────────────────────────────────
-   落在 .pw-stage 上，外加两处飞在 stage 外面的浮层（兜底弹窗是 stage 的兄弟、KindPicker
-   的清单会被宿主 Modal 传送到 body，都够不着 stage 上的变量）与宿主那条侧栏拖拽把手。 */
+   落在 .pw-stage 与宿主的 .frame 上（后者一挂，侧栏卡、详情卡、那两条拖拽把手就全都继承
+   得到），外加两处飞在外面的浮层：兜底弹窗、以及会被宿主 Modal 传送到 body 的 KindPicker
+   清单。一个选择器列表一份声明，不抄第二遍。
+
+   ┌── 旋钮 ─────────────────────────────────────────────────────────────────┐
+   │ 下面这四个是**反复迭代的对象，改这里**，别在各处规则里散着调：            │
+   │   --pw-radius  卡片圆角                                                  │
+   │   --pw-gap     卡与卡之间那道沟、以及舞台离窗口边的距离（= JS 的 GAP）    │
+   │   --pw-line    卡边的颜色                                                │
+   │   --pw-well    窗口底 / 沟里露出来的那层井色，比卡片暗一档                │
+   │ --pw-gap 的值是从 JS 的 GAP 插进来的：**布局计算与 CSS 只能有一个源**，   │
+   │ 两处各写一个数，第一次改就走样（分割线画在这儿、格子算在那儿）。          │
+   └─────────────────────────────────────────────────────────────────────────┘ */
 .pw-stage,
 .pw-pick,
 .pw-fallback-modal,
-[data-side="sidebar"] {
+[data-side="sidebar"],
+${S["AppFrame"]} {
+  --pw-radius: 8px;
+  --pw-gap: ${GAP}px;
   --pw-bg: var(--dsw-alias-bg-base, #151517);
   --pw-line: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.06));
+  /* 宿主没有比 bg-base 更暗的 token，自己调一档：暗色主题下更黑，亮色主题下自动成浅灰沟 */
+  --pw-well: color-mix(in srgb, var(--dsw-alias-bg-base, #151517) 92%, black);
   --pw-accent: var(--dsw-alias-state-business-primary, #679efe);
   --pw-text: var(--dsw-alias-label-primary, #f9fafb);
   --pw-text-dim: var(--dsw-alias-label-tertiary, #adb2b8);
@@ -2042,7 +2067,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   --pw-float-line: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));
   --pw-mask: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.4));
 }
-.pw-stage { position: absolute; inset: 0; overflow: hidden; background: var(--pw-bg); }
+/* 舞台自己不是卡：它是几张卡之间那片井。底色写成 --pw-well 而不是留透明——万一
+   .frame 那条规则被宿主改名打断，至少我们自己这块地方还是对的 */
+.pw-stage { position: absolute; inset: 0; overflow: hidden; background: var(--pw-well); }
 .pw-note {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   padding: 24px; text-align: center; font-size: 13px; color: var(--pw-text-dim);
@@ -2055,14 +2082,17 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 }
 .pw-empty-text { font-size: 13px; color: var(--pw-text-dim); }
 .pw-empty-btn { flex: none; }
-/* 格子：**没有外框、没有圆角**。格与格之间只剩分割线那一根 1px 线——舞台底与格子底
-   是同一个 --pw-bg，中间 6px 热区里露出来的也是它，缝本身看不出来 */
+/* 格子 = **一张卡**：圆角 + 1px 浅边，浮在井上。box-sizing 必须写：矩形是 JS 算好后
+   inline 塞进来的，content-box 会让每张卡实际宽出 2px、沟被吃掉两像素 */
 .pw-pane {
-  position: absolute; display: flex; flex-direction: column; overflow: hidden;
+  position: absolute; box-sizing: border-box;
+  display: flex; flex-direction: column; overflow: hidden;
   background: var(--pw-bg);
+  border: 1px solid var(--pw-line);
+  border-radius: var(--pw-radius);
 }
-/* 标签栏跟内容同一个底、**没有底线**。一条比内容亮一档的横条会把每个格子框成一张
-   「卡片」，那正是不要的那种感觉：并排的格子该像同一块画布上切开的几片 */
+/* 标签栏跟内容同一个底、**没有底线**——它在卡里面，卡的圆角靠 overflow: hidden 裁出来。
+   横条要是比内容亮一档，一张卡里就又多了一道分界，那是双重框 */
 .pw-head {
   flex: none; height: ${HEADER_H}px; display: flex; align-items: stretch;
   background: var(--pw-bg);
@@ -2104,7 +2134,13 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 /* 内容层：全部 iframe 与组件容器的**唯一**父节点。谁都不换父、key 只增不动——
    搬动一个 iframe 的 DOM 位置等于让它整个重新加载，见 orderTabs 那段注释 */
 .pw-layer { position: absolute; inset: 0; pointer-events: none; }
-.pw-cell { position: absolute; overflow: hidden; pointer-events: auto; }
+/* 底部两角也要跟着卡片圆一下。内容层的孩子**不是卡片的后代**（它们都挂在 .pw-layer 下、
+   按 stage 坐标绝对定位），所以卡片那句 overflow: hidden 裁不到它们——不圆的话 iframe
+   的方角会从卡的圆角里探出两个小尖。减 1px 是因为内容层是从边框**内侧**起算的 */
+.pw-cell {
+  position: absolute; overflow: hidden; pointer-events: auto;
+  border-radius: 0 0 calc(var(--pw-radius) - 1px) calc(var(--pw-radius) - 1px);
+}
 .pw-cell > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .pw-cell > .pw-mount { position: absolute; inset: 0; overflow: auto; }
 .pw-missing {
@@ -2115,30 +2151,23 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 /* 拖拽时盖住内容层，否则指针事件被 iframe 吞掉、拖到一半就断线 */
 .pw-shield { position: absolute; inset: 0; z-index: 5; }
 /* ── 分割线 ────────────────────────────────────────────────────────────────
-   两格**边对边贴住**，交界就是分割位置；这个元素是 ${DIVIDER}px 的**透明**热区，骑在交界
-   上、各吃 3px（不占地方，见 computeLayout 那段）。视觉那根线由 ::before 画在热区内
-   left: 3px——正是交界那一像素。老写法是 hover 时把整个 6px 热区刷成实心强调色，那是一根
-   粗棒子，不是一道缝。 */
+   元素整条**落在沟里**（宽度就是 GAP，由 computeLayout 算好塞进来），自己透明。
+   **平时一根线都不画**：沟本身就是分隔，再描一道就是把「留白分隔」跟「画线分隔」两套
+   手法叠在一起。只有鼠标停在这条沟上（延迟 300ms）或者正在拖，才在沟里居中亮 2px 强调色。 */
 .pw-divider { position: absolute; z-index: 6; background: transparent; }
 .pw-divider.is-row { cursor: col-resize; }
 .pw-divider.is-col { cursor: row-resize; }
 .pw-divider::before {
-  content: ""; position: absolute; background: var(--pw-line);
-  transition: background-color 90ms linear, width 90ms linear, height 90ms linear;
+  content: ""; position: absolute; background: transparent;
+  transition: background-color 90ms linear;
 }
-.pw-divider.is-row::before { top: 0; bottom: 0; left: 3px; width: 1px; }
-.pw-divider.is-col::before { left: 0; right: 0; top: 3px; height: 1px; }
-/* 300ms 延迟：鼠标从格子这头划到那头会扫过好几条缝，不压一下就一路闪蓝。
-   延迟只加在 hover 这一侧——移开时立刻退回去，那是「我没在这儿」的即时反馈。
-   加粗那 1px **向 b 那侧长**（left/top 不动），跟侧栏那道缝同一条约定：加粗不往「前一格」
-   钻，人眼看到的边界永远是同一条 */
+.pw-divider.is-row::before { top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); }
+.pw-divider.is-col::before { left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%); }
+/* 300ms 延迟：鼠标从格子这头划到那头会扫过好几道沟，不压一下就一路闪蓝。
+   延迟只加在 hover 这一侧——移开时立刻退回去，那是「我没在这儿」的即时反馈 */
 .pw-divider:hover::before { background: var(--pw-accent); transition-delay: 300ms; }
-.pw-divider.is-row:hover::before { width: 2px; }
-.pw-divider.is-col:hover::before { height: 2px; }
 /* 拖动中常亮，且没有那 300ms——手已经按下去了，还等就是迟钝 */
 .pw-divider.is-dragging::before { background: var(--pw-accent); transition-delay: 0ms; }
-.pw-divider.is-row.is-dragging::before { width: 2px; }
-.pw-divider.is-col.is-dragging::before { height: 2px; }
 /* ── 侧栏跟舞台之间那道缝 ──────────────────────────────────────────────────
    宿主 AppFrame 在侧栏边上本来就渲染着一条**没有任何视觉**的 8px 拖拽热区
    （div[data-side="sidebar"]，行内 left = 侧栏宽 px，加 margin-left: -4px，
@@ -2755,9 +2784,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           const onMove = (moveEvent) => {
             const pointer = horizontal ? moveEvent.clientX - box.left : moveEvent.clientY - box.top;
             const start = horizontal ? spec.own.x : spec.own.y;
-            // 跟 computeLayout 同一套换算：span 不扣 DIVIDER（热区是骑在交界上的，
-            // 不占地方）。两处但凡差一个 DIVIDER，拖动就会跟不上鼠标、越拖越偏
-            const span = horizontal ? spec.own.w : spec.own.h;
+            // 跟 computeLayout 同一套换算：那道沟是实占的，所以 span 要扣掉 GAP。
+            // 两处但凡差一个 GAP，拖动就会跟不上鼠标、越拖越偏
+            const span = (horizontal ? spec.own.w : spec.own.h) - GAP;
             if (span <= 0) return;
             spec.node.ratio = Math.min(0.9, Math.max(0.1, (pointer - start) / span));
             rerender();
@@ -2997,6 +3026,26 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       );
     }
 
+    /**
+     * 舞台四周该从中列矩形里让出多少。**目标是每一道沟都正好 GAP 宽**。
+     *
+     * 上下永远让满 `GAP`（那两边隔的是窗口边）。左右两边要看**宿主有没有在那条边上渲染
+     * 拖拽把手**：把手是 8px 宽、`margin-left: -4px` 骑在列边界上的，它已经占了那道沟中间
+     * 的 8px——这时舞台只让 `GAP / 2`，另一半由对面那张卡（侧栏 / 详情）让，合起来仍是
+     * 一道 GAP，而把手正好填满它。没有把手时（侧栏收成轨、详情列关着）对面那张卡不让边距，
+     * 就得舞台自己让满。
+     *
+     * @returns {{top: number, right: number, bottom: number, left: number}} 四边各让多少 px
+     */
+    function stageInsets() {
+      return {
+        top: GAP,
+        bottom: GAP,
+        left: sidebarState() === "open" ? GAP / 2 : GAP,
+        right: detailsState() === "open" ? GAP / 2 : GAP,
+      };
+    }
+
     /** 落点高亮该画在哪半边（中央区就整格） */
     function hintStyle(spot) {
       const base = { left: spot.rect.x, top: spot.rect.y, width: spot.rect.w, height: spot.rect.h };
@@ -3165,11 +3214,12 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           if (base === null || base === undefined) return;
           const target = watched.getBoundingClientRect();
           const origin = base.getBoundingClientRect();
+          const inset = stageInsets();
           const next = {
-            left: target.left - origin.left,
-            top: target.top - origin.top,
-            width: target.width,
-            height: target.height,
+            left: target.left - origin.left + inset.left,
+            top: target.top - origin.top + inset.top,
+            width: Math.max(0, target.width - inset.left - inset.right),
+            height: Math.max(0, target.height - inset.top - inset.bottom),
           };
           // 一样就别 setState：巡逻每 500ms 量一次，不挡一下就是每秒两次重渲染
           setBox((prev) =>
@@ -3394,6 +3444,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       orderTabs,
       pickWorkspace,
       hintStyle,
+      stageInsets,
+      GAP,
       ghostStyle,
       resolveIcon,
       passedThreshold,

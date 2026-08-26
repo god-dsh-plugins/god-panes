@@ -131,6 +131,8 @@ interface WorkbenchInternals {
     panes: { node: { id: string }; rect: { x: number; y: number; w: number; h: number } }[],
     dividers: { dir: string; rect: { x: number; y: number; w: number; h: number } }[],
   ) => void;
+  stageInsets: () => { top: number; right: number; bottom: number; left: number };
+  GAP: number;
   readLayout: (layoutApi: unknown) => { seed: number; tree: Record<string, unknown> } | null;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
   pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
@@ -1215,6 +1217,26 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
     expect(css).toContain("--dsw-alias-state-business-primary");
   });
 
+  // 用户照 VS Code 1.9x 的圆角布局拍的板。这四个数是**反复迭代的对象**，钉住它们在场
+  // （不钉具体观感，那本来就要改）——散到各处规则里之后，第一次调就会有一处漏掉。
+  it("旋钮四个变量都在，格子是一张有圆角有边的卡", () => {
+    const { css } = applyWorkbench();
+    expect(css).toContain("--pw-radius: 8px;");
+    // --pw-gap 是从 JS 的 GAP 插进来的：布局计算与 CSS 只能有一个源
+    expect(css).toContain("--pw-gap: 8px;");
+    expect(css).toContain("--pw-line:");
+    expect(css).toContain("--pw-well:");
+    expect(css).toMatch(/\.pw-pane \{[^}]*border-radius: var\(--pw-radius\)/);
+    expect(css).toMatch(/\.pw-pane \{[^}]*border: 1px solid var\(--pw-line\)/);
+    // box-sizing 不能少：矩形是 JS 算好后 inline 塞进来的，content-box 会让每张卡宽出 2px
+    expect(css).toMatch(/\.pw-pane \{[^}]*box-sizing: border-box/);
+    // 舞台不是卡，是几张卡之间那片井
+    expect(css).toMatch(/\.pw-stage \{[^}]*background: var\(--pw-well\)/);
+    // 沟本身就是分隔，平时一根线都不画——只有 hover / 拖动才在沟里亮 2px
+    expect(css).toMatch(/\.pw-divider::before \{[^}]*background: transparent/);
+    expect(css).toContain(".pw-divider:hover::before { background: var(--pw-accent);");
+  });
+
   it("颜色全走自己那层 --pw-*，老的右端标题板整块撤掉", () => {
     const { css } = applyWorkbench();
     expect(css).toContain("--pw-bg:");
@@ -1985,7 +2007,7 @@ describe("窗格不在了：画占位，不是白格", () => {
   });
 });
 
-describe("格子贴紧：分割线骑在交界上，不从两格之间扣一条带", () => {
+describe("卡片布局：两格之间留一道 GAP 宽的沟", () => {
   /** 一棵最小的 split 树 */
   const split = (dir: string, ratio: number): Record<string, unknown> => ({
     id: "n1",
@@ -2011,57 +2033,93 @@ describe("格子贴紧：分割线骑在交界上，不从两格之间扣一条�
     return { panes, dividers };
   };
 
-  // 老写法把 DIVIDER=6 当实占宽度从两格之间扣掉，两格背景不一样时（星轨那种深蓝画布挨着
-  // 对话格）中间就露出一条 6px 的底色带——那不是设计，是布局翻译多算了一步。
-  it("横向：a 的右沿就是 b 的左沿，整块地分干净", () => {
+  // 用户照 VS Code 1.9x 的圆角布局拍的板：每个格子各是一张卡，卡与卡之间留一道沟露出井色。
+  // 上一版是「两格贴紧、热区骑在交界上」——两种都成立，取的观感不同，见 GAP 那段注释。
+  it("横向：两格之间正好空出 GAP，分割线整条落在沟里", () => {
+    const { GAP } = loadInternals();
+    expect(GAP).toBe(8);
     const { panes, dividers } = run(split("row", 0.5), { x: 0, y: 0, w: 1000, h: 600 });
     const [a, b] = panes;
     expect(a?.node.id).toBe("a");
     expect(b?.node.id).toBe("b");
-    expect((a?.rect.x ?? 0) + (a?.rect.w ?? 0)).toBe(b?.rect.x);
-    // 拖到 0.5 两格等宽，且加起来正好是整块地
-    expect(a?.rect.w).toBe(500);
-    expect(b?.rect.w).toBe(500);
-    expect((a?.rect.w ?? 0) + (b?.rect.w ?? 0)).toBe(1000);
+    // 沟正好 GAP：不多不少，两边卡的边缘就是沟的边缘
+    expect((b?.rect.x ?? 0) - ((a?.rect.x ?? 0) + (a?.rect.w ?? 0))).toBe(GAP);
+    // 拖到 0.5 两格等宽，两格 + 一道沟加起来正好是整块地
+    expect(a?.rect.w).toBe(496);
+    expect(b?.rect.w).toBe(496);
+    expect((a?.rect.w ?? 0) + GAP + (b?.rect.w ?? 0)).toBe(1000);
 
-    // 热区骑在交界上：各吃 3px，宽度仍是 DIVIDER
+    // 分割线元素整条落在沟里：左沿贴着 a 的右沿，宽度就是 GAP
     const d = dividers[0];
     expect(d?.dir).toBe("row");
-    expect(d?.rect.x).toBe(500 - 3);
-    expect(d?.rect.w).toBe(6);
+    expect(d?.rect.x).toBe((a?.rect.x ?? 0) + (a?.rect.w ?? 0));
+    expect(d?.rect.w).toBe(GAP);
+    expect((d?.rect.x ?? 0) + (d?.rect.w ?? 0)).toBe(b?.rect.x);
     expect(d?.rect.h).toBe(600);
   });
 
-  it("纵向同理：a 的下沿就是 b 的上沿", () => {
+  it("纵向同理：上下两格之间也是一道 GAP", () => {
+    const { GAP } = loadInternals();
     const { panes, dividers } = run(split("col", 0.25), { x: 0, y: 0, w: 800, h: 400 });
     const [a, b] = panes;
-    expect((a?.rect.y ?? 0) + (a?.rect.h ?? 0)).toBe(b?.rect.y);
-    expect(a?.rect.h).toBe(100);
-    expect(b?.rect.h).toBe(300);
+    expect((b?.rect.y ?? 0) - ((a?.rect.y ?? 0) + (a?.rect.h ?? 0))).toBe(GAP);
+    expect(a?.rect.h).toBe(98);
+    expect(b?.rect.h).toBe(294);
     const d = dividers[0];
     expect(d?.dir).toBe("col");
-    expect(d?.rect.y).toBe(100 - 3);
-    expect(d?.rect.h).toBe(6);
+    expect(d?.rect.y).toBe((a?.rect.y ?? 0) + (a?.rect.h ?? 0));
+    expect(d?.rect.h).toBe(GAP);
     expect(d?.rect.w).toBe(800);
   });
 
-  it("带偏移的容器里也贴紧（嵌套 split 就是这么落进来的）", () => {
+  it("带偏移的容器里也一样（嵌套 split 就是这么落进来的）", () => {
+    const { GAP } = loadInternals();
     const { panes, dividers } = run(split("row", 0.4), { x: 120, y: 40, w: 500, h: 300 });
     const [a, b] = panes;
     expect(a?.rect.x).toBe(120);
-    expect(a?.rect.w).toBe(200);
-    expect(b?.rect.x).toBe(320);
-    expect(b?.rect.w).toBe(300);
-    expect(dividers[0]?.rect.x).toBe(317);
+    expect(a?.rect.w).toBe(196.8);
+    expect(b?.rect.x).toBe(120 + 196.8 + GAP);
+    expect((a?.rect.w ?? 0) + GAP + (b?.rect.w ?? 0)).toBe(500);
+    expect(dividers[0]?.rect.x).toBe(120 + 196.8);
   });
 
-  it("ratio 换算前后一致：拖到哪儿，交界就在哪儿", () => {
+  it("ratio 换算前后一致：拖到哪儿，沟就在哪儿", () => {
+    const { GAP } = loadInternals();
     for (const ratio of [0.1, 0.3, 0.5, 0.7, 0.9]) {
       const { panes, dividers } = run(split("row", ratio), { x: 0, y: 0, w: 1000, h: 600 });
-      const seam = (panes[0]?.rect.w ?? 0);
-      expect(Math.abs(seam - 1000 * ratio)).toBeLessThanOrEqual(1);
-      expect(dividers[0]?.rect.x).toBe(seam - 3);
+      const usable = 1000 - GAP;
+      expect(Math.abs((panes[0]?.rect.w ?? 0) - usable * ratio)).toBeLessThanOrEqual(1);
+      // 沟紧跟在 a 后面，b 紧跟在沟后面——三段拼起来永远是整块地
+      expect(dividers[0]?.rect.x).toBe(panes[0]?.rect.w);
+      expect((panes[0]?.rect.w ?? 0) + GAP + (panes[1]?.rect.w ?? 0)).toBe(1000);
     }
+  });
+
+  // 沟不只在格与格之间：舞台四周也留同样一圈，这样最外面几张卡离窗口边的距离跟卡与卡之间
+  // 是同一个数。左右两边要看宿主有没有在那条边上渲染拖拽把手——把手 8px 骑在列边界上，
+  // 已经占了那道沟中间的 8px，这时舞台只让一半，另一半由对面那张卡让。
+  it("舞台四周缩进：上下永远 GAP，左右看那条边上有没有把手", () => {
+    const withFrame = (sidebar: "open" | "closed", details: "open" | "closed"): Record<string, unknown> => {
+      const collapsed = new Set<string>();
+      if (sidebar === "closed") collapsed.add("data-sidebar-collapsed");
+      if (details === "closed") collapsed.add("data-details-collapsed");
+      const frame = { hasAttribute: (name: string): boolean => collapsed.has(name) };
+      return { querySelector: (selector: string): unknown => (selector === 'div[class*="_frame"]' ? frame : null) };
+    };
+    const insetsWith = (documentExtra: Record<string, unknown>): Record<string, number> => {
+      const windowOut: Record<string, unknown>[] = [];
+      const registered = loadBundle("", false, {}, documentExtra, [], windowOut);
+      registered?.factory(fakeHostRequire);
+      const internals = windowOut[0]?.["__godPanesWorkbench"] as WorkbenchInternals;
+      return internals.stageInsets() as unknown as Record<string, number>;
+    };
+
+    // 侧栏展开 + 详情列打开：两条边上都有把手，各让一半
+    expect(insetsWith(withFrame("open", "open"))).toEqual({ top: 8, right: 4, bottom: 8, left: 4 });
+    // 都收着：宿主一枚把手都不画，对面那张卡也不让边距，舞台自己让满
+    expect(insetsWith(withFrame("closed", "closed"))).toEqual({ top: 8, right: 8, bottom: 8, left: 8 });
+    expect(insetsWith(withFrame("open", "closed"))).toEqual({ top: 8, right: 8, bottom: 8, left: 4 });
+    expect(insetsWith(withFrame("closed", "open"))).toEqual({ top: 8, right: 4, bottom: 8, left: 8 });
   });
 });
 
