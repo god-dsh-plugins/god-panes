@@ -1,7 +1,7 @@
 {
   "name": "god-dsh-panes",
   "version": "0.11.0",
-  "description": "panes 服务：窗格工作台——画布/外壳(shell.html)/窗格登记//panes/workspaces 白名单/theme.css，插件的 UI 底座服务。从 god-plugin-base 拆出",
+  "description": "panes 服务：窗格工作台的底座——窗格登记（静态页形态 Node 半 + 组件形态浏览器半 paneViews）//panes/workspaces 白名单/布局算法/theme.css。外壳本体住 god-pane-native-views 的 runtime 半",
   "type": "module",
   "private": true,
   "scripts": {

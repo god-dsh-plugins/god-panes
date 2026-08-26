@@ -1,9 +1,14 @@
 /**
  * panes 自己那几条路由。
  *
- * 这里只有**所有窗格共用**的东西：外壳页面、共用样式表、窗格清单。自制窗格的页面与
- * 接口由各自的插件注册，panes 不代管别人的 HTTP——它只在清单里记一笔「有这么个窗格、
- * 页面在哪」。
+ * 这里只有**所有窗格共用**的东西：老地址跳转、共用样式表、布局算法模块、窗格清单、
+ * 文件类窗格的合法根集合。自制窗格的页面与接口由各自的插件注册，panes 不代管别人的
+ * HTTP——它只在清单里记一笔「有这么个窗格、页面在哪」。
+ *
+ * **v2 之后这里不再发外壳页面。** 外壳搬进了 DSH runtime（`god-pane-native-views` 的
+ * `?pane=workbench` 接管 `conversation` 座），门外那张 `shell.html` 连同它的路由一起
+ * 退役了——门外的静态页永远拿不到宿主的平台模块，而外壳要的正是那些（primitives、
+ * 主题 token、让步链求解出来的尺寸）。`/panes` 只剩一条 302。
  *
  * 不认识 cordis：吃的是静态件目录和一份注册表，吐的是 `{ path, handler }`，handler 的
  * 两个参数是 node:http 的原生类型。宿主接线在 `plugin/index.ts` 那一个文件里。
@@ -16,6 +21,9 @@ import { readJsonBody, sendJson, sendStatic, sendText } from "./http.ts";
 import type { PaneRegistry } from "./registry.ts";
 import type { KnownRoots } from "./roots.ts";
 
+/** 工作台此刻的落点：DSH 主页 + 窗格模式 `workbench`（native-views 的 client 半认它） */
+const WORKBENCH_PATH = "/?pane=workbench";
+
 export interface PaneRoute {
   path: string;
   /** 宿主接线时 `await route.handler(req, res)`——async 也认，Promise 结果被吞掉无妨 */
@@ -23,7 +31,7 @@ export interface PaneRoute {
 }
 
 /**
- * @param staticDir 静态件目录（包根下的 `panes/`），页面 / 样式表 / 布局模块从这里现读盘
+ * @param staticDir 静态件目录（包根下的 `panes/`），样式表与布局模块从这里现读盘
  * @param registry 窗格注册表，`/panes/kinds` 就是把它的清单发出去
  * @param knownRoots 文件类窗格的合法根集合，`/panes/workspaces` 的登记与查询走它
  */
@@ -33,16 +41,26 @@ export function createPaneRoutes(
   knownRoots: KnownRoots,
 ): PaneRoute[] {
   return [
-    // 外壳页面
-    staticRoute("/panes", join(staticDir, "shell.html"), "text/html"),
+    // 老地址。v2 之后外壳不再是一张门外的静态页，而是 DSH runtime 里的一个窗格模式
+    // （`god-pane-native-views` 接管 `conversation` 座）——所以这条只剩「把老书签送过去」
+    // 一件事。**留着不删**：`/panes` 被写进了文档、贴过给人、可能还躺在谁的收藏夹里。
+    {
+      path: "/panes",
+      handler: (_req, res) => {
+        redirect(res, WORKBENCH_PATH);
+      },
+    },
 
-    // 配色与 reset：外壳和每个自制窗格 link 的是同一份。CSS 变量不穿透 document 边界，
-    // 让每个窗格各抄一份色值是双 SSOT，改一次要改好几处、必漏
+    // 配色与 reset：静态页形态的第三方窗格 link 的还是这一份。CSS 变量不穿透 document
+    // 边界，让每个窗格各抄一份色值是双 SSOT，改一次要改好几处、必漏。
+    // **v2 里外壳自己不再用它**——外壳进了 runtime，直接吃宿主的 `--dsw-alias-*` token
     staticRoute("/panes/theme.css", join(staticDir, "theme.css"), "text/css"),
 
-    // 布局树的纯算法。外壳 `import` 它——那段代码是唯一「错了会静默把用户布局搞坏」
-    // 的地方，抽成模块才挂得上单元测试。**content-type 必须是 JS**：浏览器对
-    // `type="module"` 的 MIME 是严格的，给错了整个外壳脚本一行都不执行
+    // 布局树的纯算法。v2 的外壳（native-views 的 client 半）`import("/panes/layout.js")`
+    // 动态拉它——那段代码是唯一「错了会静默把用户布局搞坏」的地方，抽成模块才挂得上
+    // 单元测试，而算法住 panes 包、外壳住 native-views 包，两包之间只有 HTTP 相遇。
+    // **content-type 必须是 JS**：浏览器对 ES module 的 MIME 是严格的，给错了外壳拿不到
+    // 布局算法、整个 stage 画不出来
     staticRoute("/panes/layout.js", join(staticDir, "layout.js"), "text/javascript"),
 
     {
@@ -101,7 +119,18 @@ function pickRoots(body: unknown): string[] {
   return [];
 }
 
-/** 静态件路由。**每次请求现读盘**——改 HTML 保存即生效，不用等模块热重载 */
+/**
+ * 302 跳转。
+ *
+ * **用 302 不用 301**：301 会被浏览器长期缓存，工作台将来换落点时那些缓存下来的老浏览器
+ * 就再也回不到这条路由上了。这条路由的语义本来就是「此刻工作台在哪」，不是永久搬迁。
+ */
+function redirect(res: ServerResponse, location: string): void {
+  res.writeHead(302, { location, "cache-control": "no-store", "content-length": 0 });
+  res.end();
+}
+
+/** 静态件路由。**每次请求现读盘**——改文件保存即生效，不用等模块热重载 */
 function staticRoute(path: string, file: string, contentType: string): PaneRoute {
   return {
     path,
