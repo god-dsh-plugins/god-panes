@@ -527,6 +527,16 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
         let srcKinds = [];
         /** 此刻挂着的那批注册的注销函数 */
         let offs = [];
+        /** 此刻活着的静态页页签的 window，转播 `panes:set-workspace` 用 */
+        const frames = new Set();
+        /**
+         * 普通界面这一侧的工作区转播器，**跟工作台那条是同一套**（`createWorkspaceSync`）：
+         * 先 POST 登记白名单再广播，按 `sessionId + cwd` 去重。
+         *
+         * 收方只有静态页形态那些页签的 iframe；组件形态不收消息——它的 `cwd` 直接是 props。
+         * 但**登记这一步两种形态都要**：组件的 Node 半照样吃 `root` 参数、照样查白名单。
+         */
+        const sync = createWorkspaceSync({ admit: admitRoot, targets: () => [...frames] });
 
         const rebuild = () => {
           for (const off of offs) off();
@@ -540,18 +550,18 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
             const render =
               entry.component === null
                 ? () =>
-                    h("iframe", {
+                    h(ViewFrame, {
                       src: entry.src,
                       title: label,
-                      style: { width: "100%", height: "100%", border: "0" },
+                      onWindow: (win) => {
+                        if (win === null) return;
+                        frames.add(win);
+                        // 这一格建在信号之后，补发一次当前工作区
+                        sync.refill(win);
+                      },
+                      onGone: (win) => frames.delete(win),
                     })
-                : (props) =>
-                    h(entry.component, {
-                      sessionId: props?.sessionId ?? null,
-                      cwd: null, // 普通界面这一侧不转播 cwd：组件自己有 useSessions 可用
-                      title: label,
-                      active: true, // 视图环只渲染选中的那一个，渲染到了就是激活
-                    });
+                : (props) => h(ViewPane, { entry, label, sync, standard: props });
             try {
               offs.push(
                 ctx.slots.register(
@@ -582,8 +592,78 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
           offHub();
           for (const off of offs) off();
           offs = [];
+          frames.clear();
         };
       }, "god-pane-native-views: 第三方业务页签");
+    }
+
+    /**
+     * 普通界面里一个**组件形态**业务页签。
+     *
+     * 它跟工作台格子的差别只有一处：那边的 `cwd` 由 stage 统一从 `useSessions` 读了再当
+     * props 发下来，这边**每个页签自己读**——`conversation.view` 是 session 座，框架给的
+     * 标准 props 里就有 `useSessions`，没有一个「stage」在中间。
+     *
+     * 选择器一律返回**字符串**，不返回对象：这类 hook 底下是 `useSyncExternalStore`，
+     * 每次返回一个新对象会被判成「变了」，一路重渲染到死循环。
+     *
+     * cwd 变了要**登记白名单**：组件的 Node 半照样吃 `root` 参数、照样查那份集合。登记走
+     * 跟工作台同一套 `createWorkspaceSync`（按 `sessionId + cwd` 去重——会话列表任何一点
+     * 动静都会让这里重渲染）。
+     *
+     * @param {{ entry: object, label: string, sync: object, standard: any }} props
+     */
+    function ViewPane({ entry, label, sync, standard }) {
+      const useSessions = standard?.useSessions;
+      const cwd = typeof useSessions === "function" ? useSessions(selectCwd) : "";
+      const sessionId = typeof useSessions === "function" ? useSessions(selectSessionId) : "";
+      const sessionTitle = typeof useSessions === "function" ? useSessions(selectTitle) : "";
+      React.useEffect(() => {
+        sync.set(cwd === "" ? null : { sessionId, cwd, title: sessionTitle });
+      }, [sync, sessionId, cwd, sessionTitle]);
+      return h(entry.component, {
+        // 标准 props 的 sessionId 是「这一格连着的会话」，跟快照里那个当前会话是同一个；
+        // 快照取不到时（列表还没就绪）退回它
+        sessionId: sessionId === "" ? (standard?.sessionId ?? null) : sessionId,
+        cwd: cwd === "" ? null : cwd,
+        title: label,
+        // 视图环只渲染选中的那一个（`renderSlot(…, { only })`），渲染到了就是激活
+        active: true,
+        // 普通界面没有格子标题栏，报了也没地方显示——但仍然给一个函数：契约里它是可选的，
+        // 而「可选」指的是「你可以不调」，不是「可能不存在」。消费方不必为这一处写分支
+        onTitle: noopTitle,
+      });
+    }
+
+    /** 普通界面没有格子标题栏，组件报的标题收下即丢。**恒是同一个函数引用** */
+    function noopTitle() {}
+
+    /**
+     * 普通界面里一个**静态页形态**业务页签：一个 iframe，外加「我的 window 在这儿」。
+     *
+     * 报 window 是为了收 `panes:set-workspace`——那是静态页唯一能拿到「当前文件夹」的
+     * 通道。工作台那边的 `PaneFrame` 还要排队加载（几格同时启动会把后端挤住），这里不必：
+     * 视图环一次只渲染一个，天生就是一格。
+     *
+     * @param {{ src: string, title: string, onWindow: (win: any) => void,
+     *           onGone: (win: any) => void }} props
+     */
+    function ViewFrame({ src, title, onWindow, onGone }) {
+      const ref = React.useRef(null);
+      React.useEffect(() => {
+        const frame = ref.current;
+        if (frame === null || frame === undefined) return;
+        const announce = () => onWindow(frame.contentWindow ?? null);
+        frame.addEventListener("load", announce);
+        announce();
+        return () => {
+          frame.removeEventListener("load", announce);
+          onGone(frame.contentWindow ?? null);
+        };
+        // 只跑一次：src 换了等于换了窗格，那是另一条注册、另一个组件
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- 见上，这条 effect 就是「挂载那一次」
+      }, []);
+      return h("iframe", { ref, src, title, style: { width: "100%", height: "100%", border: "0" } });
     }
 
     /**
@@ -1258,6 +1338,32 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * @returns {{ set: (workspace: object | null) => boolean,
      *             refill: (win: any) => boolean, current: () => object | null }} 转播器
      */
+    /**
+     * 把一个 cwd 登记进服务端白名单。
+     *
+     * 静态页形态的窗格拿 cwd 去请求自己的服务端路由，那边要查这份集合（`roots.ts` 的
+     * 威胁模型：**合法读根是服务端状态，不是请求自证**）；组件形态同理——它的 Node 半
+     * 也吃 `root` 参数。所以谁把 cwd 交出去，谁就得先登记。
+     *
+     * 不等回执、失败也不吭声：请求侧还有 realpath 与白名单两道兜底，广播不该被这一趟
+     * HTTP 卡住。
+     *
+     * `window.fetch` 优先于裸 `fetch`：浏览器里两者是同一个东西，而门禁的假 window 只
+     * 塞得进前者——这条是**唯一**能让测试看见「到底登记了没有」的缝。
+     *
+     * @param {string} root 要登记的目录
+     */
+    function admitRoot(root) {
+      const send = typeof window.fetch === "function" ? window.fetch.bind(window) : fetch;
+      send("/panes/workspaces", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ root }),
+      }).catch(() => {
+        /* 登记失败不阻塞广播——请求侧还有 realpath 与白名单两道兜底 */
+      });
+    }
+
     function createWorkspaceSync(options) {
       let last = null;
       const post = (win, workspace) => {
@@ -1829,15 +1935,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const sync = React.useMemo(
         () =>
           createWorkspaceSync({
-            admit: (root) => {
-              fetch("/panes/workspaces", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ root }),
-              }).catch(() => {
-                /* 登记失败不阻塞广播：请求侧还有 realpath 与白名单两道兜底 */
-              });
-            },
+            admit: admitRoot,
             targets: () => [...framesRef.current.values()],
           }),
         [],

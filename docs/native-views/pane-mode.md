@@ -260,6 +260,20 @@ iframe），所以不必再区分 `window.top` 与 `window.location`。收起成
 重建时目标座位可能正好不在场（`conversation.view` 由 ConversationRoot 声明，锁死相位下
 不渲染），所以每一次 register 各自 `try`——一个不成不该带倒其余几个。
 
+**这排页签也跟随会话。** `conversation.view` 是 session 座，框架给的标准 props 里就有
+`useSessions`——**每个页签自己读 cwd**，这里没有一个「stage」在中间转发。所以：
+
+- 组件形态（`ViewPane`）：`cwd` / `sessionId` 从 `useSessions` 取，当 props 交给组件；
+  cwd 一变就 `POST /panes/workspaces` 登记白名单——组件的 Node 半照样吃 `root` 参数、
+  照样查那份集合，**谁把 cwd 交出去谁就得先登记**
+- 静态页形态（`ViewFrame`）：把自己的 `contentWindow` 报上来，收 `panes:set-workspace`
+
+登记与广播走的是跟工作台**同一套** `createWorkspaceSync`（按 `sessionId + cwd` 去重——
+会话列表标题变了、某个会话在跑都会让这里重渲染，不挡一下就是白 POST 一串）。
+
+选择器一律返回**字符串**、不返回对象：这类 hook 底下是 `useSyncExternalStore`，每次返回
+一个新对象会被判成「变了」，一路重渲染到死循环。
+
 ## 契约自检格验四样
 
 开一格「契约自检」（`?pane=contract`），它在**完整的**界面上逐条跑一遍本包吃的宿主形状。

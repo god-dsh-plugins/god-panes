@@ -1071,27 +1071,49 @@ describe("组件形态窗格清单的镜子", () => {
 });
 
 describe("普通界面的第三方业务页签", () => {
+  /** 一个 React 元素，`applyBare` 那套假 createElement 造出来的形状 */
+  interface El {
+    type: unknown;
+    props: Record<string, unknown>;
+  }
+
   /**
    * 跑一遍裸页面那条分支，把注册进 `conversation.view` 的那几项掏出来。
    *
    * @param views `paneViews` 此刻的清单
-   * @param srcKinds `/panes/kinds` 那份（这里直接喂，不走 HTTP）
+   * @param posted 收下这一趟里 `window.fetch` 发出去的每一条请求（白名单登记走它）
+   * @returns 注册项、推一批新组件形态窗格的把手
    */
-  function applyBare(views: unknown[]): {
-    entries: { spec: Record<string, unknown>; render: (props: unknown) => unknown }[];
+  function applyBare(
+    views: unknown[],
+    posted: { url: string; body: unknown }[] = [],
+  ): {
+    entries: { spec: Record<string, unknown>; render: (props: unknown) => El }[];
     pushViews: (next: unknown[]) => void;
   } {
-    const registered = loadBundle("");
+    const registered = loadBundle("", false, {
+      // 白名单登记走 window.fetch——那是门禁能看见「到底登记了没有」的唯一一条缝
+      fetch: (url: string, init: { body?: string }): Promise<unknown> => {
+        posted.push({ url, body: init?.body === undefined ? null : JSON.parse(init.body) });
+        return Promise.resolve({ json: () => Promise.resolve([]) });
+      },
+    });
     const hostRequire = (name: string): unknown => {
       if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
       return {
         createElement: (type: unknown, props: unknown) => ({ type, props }),
         useState: (initial: unknown) => [initial, (): void => {}],
-        useEffect: (): void => {},
+        // **要真的跑**：白名单登记挂在 useEffect 里，写成空壳就什么都测不到
+        useEffect: (factory: () => unknown): void => {
+          factory();
+        },
+        useRef: (initial: unknown) => ({ current: initial }),
+        useMemo: (factory: () => unknown) => factory(),
+        useCallback: (fn: unknown) => fn,
       };
     };
     const exports = registered?.factory(hostRequire) ?? {};
-    const entries: { spec: Record<string, unknown>; render: (props: unknown) => unknown }[] = [];
+    const entries: { spec: Record<string, unknown>; render: (props: unknown) => El }[] = [];
     const listeners: (() => void)[] = [];
     const box = { views };
     const ctx = {
@@ -1101,7 +1123,7 @@ describe("普通界面的第三方业务页签", () => {
         },
         register: (
           spec: Record<string, unknown>,
-          render: (props: unknown) => unknown,
+          render: (props: unknown) => El,
         ): (() => void) => {
           entries.push({ spec, render });
           return (): void => {
@@ -1146,13 +1168,123 @@ describe("普通界面的第三方业务页签", () => {
 
   const StarPane = (): null => null;
 
+  /** 一份够 `useSessions(selector)` 用的会话列表快照 */
+  const snapshot = (cwd: string): Record<string, unknown> => ({
+    current: "s1",
+    byId: { s1: { cwd, displayTitle: "甲" } },
+    ids: ["s1"],
+    phase: "ready",
+  });
+
+  /**
+   * 把注册进去的那一项渲染到底：外层是本包的 ViewPane / ViewFrame，里面才是第三方组件。
+   *
+   * @param entry 注册项
+   * @param standard 框架标准 props（`useSessions` 那个 selector hook 在这儿）
+   * @returns 外层与内层两个元素
+   */
+  function renderTab(
+    entry: { render: (props: unknown) => El },
+    standard: Record<string, unknown>,
+  ): { outer: El; inner: El } {
+    const outer = entry.render(standard);
+    const inner = (outer.type as (props: Record<string, unknown>) => El)(outer.props);
+    return { outer, inner };
+  }
+
   it("有组件就渲染组件，不套 iframe", () => {
     const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }]);
     const star = bare.entries.find((one) => one.spec["id"] === "god-pane:star");
     expect(star).toBeDefined();
-    const rendered = star?.render({ sessionId: "s1" }) as { type: unknown; props: Record<string, unknown> };
-    expect(rendered.type).toBe(StarPane);
-    expect(rendered.props["title"]).toBe("星轨");
+    if (star === undefined) return;
+    const { inner } = renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\work")),
+    });
+    expect(inner.type).toBe(StarPane);
+    expect(inner.props["title"]).toBe("星轨");
+  });
+
+  // 这一条是联调实测提出来的缺口：普通界面这一侧当年给组件传的 cwd 写死 null，星轨在
+  // 普通界面就不跟会话。页签本来就在 session 座里，标准 props 有 useSessions，自己读就是了。
+  it("组件形态页签跟随会话：cwd 走 useSessions，变了就 POST 登记白名单", () => {
+    const posted: { url: string; body: unknown }[] = [];
+    const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }], posted);
+    const star = bare.entries.find((one) => one.spec["id"] === "god-pane:star");
+    expect(star).toBeDefined();
+    if (star === undefined) return;
+
+    const first = renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\work")),
+    });
+    expect(first.inner.props["cwd"]).toBe("D:\\work");
+    expect(first.inner.props["sessionId"]).toBe("s1");
+    // 组件的 Node 半照样吃 root 参数、照样查白名单——所以交出 cwd 之前先登记
+    const admits = posted.filter((one) => one.url === "/panes/workspaces");
+    expect(admits.length).toBe(1);
+    expect(admits[0]?.body).toEqual({ root: "D:\\work" });
+
+    // 会话列表一动就重渲染一次，值没变不该再 POST（那个列表标题变了、某个会话在跑都通知）
+    renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\work")),
+    });
+    expect(posted.filter((one) => one.url === "/panes/workspaces").length).toBe(1);
+
+    // 真换了会话才再登记一次，组件也拿到新 cwd
+    const next = renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\other")),
+    });
+    expect(next.inner.props["cwd"]).toBe("D:\\other");
+    const again = posted.filter((one) => one.url === "/panes/workspaces");
+    expect(again.length).toBe(2);
+    expect(again[1]?.body).toEqual({ root: "D:\\other" });
+  });
+
+  it("还没有当前会话时 cwd 是 null，不登记——没有文件夹的信号没有意义", () => {
+    const posted: { url: string; body: unknown }[] = [];
+    const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }], posted);
+    const star = bare.entries.find((one) => one.spec["id"] === "god-pane:star");
+    if (star === undefined) throw new Error("星轨那一项没注册上");
+    const { inner } = renderTab(star, {
+      sessionId: null,
+      useSessions: (select: (s: unknown) => unknown) => select({ current: null, byId: {}, ids: [] }),
+    });
+    expect(inner.props["cwd"]).toBeNull();
+    expect(posted.filter((one) => one.url === "/panes/workspaces")).toEqual([]);
+  });
+
+  it("普通界面没有格子标题栏，但 onTitle 照给一个函数——消费方不必为这一处写分支", () => {
+    const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }]);
+    const star = bare.entries.find((one) => one.spec["id"] === "god-pane:star");
+    if (star === undefined) throw new Error("星轨那一项没注册上");
+    const { inner } = renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\work")),
+    });
+    const onTitle = inner.props["onTitle"];
+    expect(typeof onTitle).toBe("function");
+    expect(() => (onTitle as (t: string) => void)("报了也没地方显示")).not.toThrow();
+    // 恒是同一个函数引用：组件会把它写进 useEffect 的依赖表
+    const again = renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\work")),
+    });
+    expect(again.inner.props["onTitle"]).toBe(onTitle);
+  });
+
+  it("组件形态零 iframe：外层是本包的挂载壳，里面直接就是第三方组件", () => {
+    const bare = applyBare([{ id: "star", label: "星轨", icon: "🪐", component: StarPane }]);
+    const star = bare.entries.find((one) => one.spec["id"] === "god-pane:star");
+    if (star === undefined) throw new Error("星轨那一项没注册上");
+    const { outer, inner } = renderTab(star, {
+      sessionId: "s1",
+      useSessions: (select: (s: unknown) => unknown) => select(snapshot("D:\\work")),
+    });
+    expect(outer.type).not.toBe("iframe");
+    expect(inner.type).toBe(StarPane);
   });
 
   it("晚到的组件形态也要出现——不必刷新页面", () => {
