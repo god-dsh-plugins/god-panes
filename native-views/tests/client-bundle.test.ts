@@ -685,6 +685,29 @@ describe("client bundle", () => {
     expect(spy.opened).toEqual(["s2"]);
   });
 
+  // 实测的白格：刷新 /?pane=workbench 之后对话那一格永远停在 hero——顶层页标题带着会话名，
+  // 格子里的 iframe 标题还是「DeepSeek Harness」，等十几秒都不变，去左栏点一下别的会话才
+  // 跟上。根因是 installSkipHero 见到持久化里有可用选择就直接 settled 让位给宿主，可宿主的
+  // 启动选择只连**空白**会话、从不恢复持久化的那一个——两边都以为对方会开，谁都没开。
+  it("持久化指着一个非空会话、当前却是空白 → 这一格自己 open 它，不指望宿主恢复", () => {
+    const wired = wiredWindow({ [SELECTION_KEY]: JSON.stringify({ sessionId: "s2" }) });
+    const registered = loadBundle("?pane=chat", false, wired.extra);
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["s1", "s2"],
+      // s1 是宿主启动时新连的那个空白会话，s2 才是用户上次点的
+      byId: { s1: { blank: true }, s2: { blank: false } },
+      current: "s1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    expect(spy.opened).toEqual(["s2"]);
+
+    // 只开一次：列表再动也不该重放
+    spy.notify();
+    expect(spy.opened).toEqual(["s2"]);
+  });
+
   it("带 subagentAddress 的选择走 openSubagent——子会话 id 用 open 打不开那个视图", () => {
     const wired = wiredWindow();
     const registered = loadBundle("?pane=trajectory", false, wired.extra);
