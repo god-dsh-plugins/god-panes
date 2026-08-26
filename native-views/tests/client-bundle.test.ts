@@ -73,7 +73,8 @@ interface WorkbenchInternals {
   ) => {
     id: string;
     label: string;
-    icon: string;
+    /** 三种形状之一，或者 null——**不收窄成字符串**，见 normalizeIcon */
+    icon: unknown;
     description: string;
     group: string;
     src: string | null;
@@ -1255,6 +1256,104 @@ describe("两种形态合并：同 id 组件形态赢", () => {
     ]);
     expect(merged.map((one) => one.id)).toEqual(["chat", "star", "files", "dialogram"]);
     expect(merged.at(-1)?.group).toBe("third"); // 缺省第三方
+  });
+
+  // ── 实测事故：图标一路走到标签上全变成了兜底问号 ──────────────────────────
+  // 两头都是好的——Node 侧 /panes/kinds 发出去的 JSON 里 {"host":"IconQueueOutline14"}
+  // 好端端在，resolveIcon 单独调也解得出宿主组件。坏在**中间那段搬运**：mergeKinds 写的是
+  // `typeof kind.icon === "string" ? kind.icon : ""`，对象当场被扔成空串。当时的门禁一头
+  // 一尾各验了一遍，没有一条穿过中间。**契约字段换形状时，沿途每一段搬运都要跟着换。**
+  describe("icon 是原样搬运的，不在合并这一步被扔掉", () => {
+    const IconQueueOutline14 = (): null => null;
+    const IconQuestionOutline14 = (): null => null;
+    /** 一份带图标集的假 primitives——只有它在场，{ host } 才解得出宿主组件 */
+    const withIcons = (name: string): unknown => {
+      if (name === "react") return recordingHostRequire("react");
+      if (name !== "@deepseek-ai/dsh-client-ui-primitives") {
+        throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
+      }
+      return { IconQueueOutline14, IconQuestionOutline14 };
+    };
+
+    /** 把一枚合并后的 icon 一路画到标签上，返回那个 svg 元素 */
+    const paint = (
+      internals: WorkbenchInternals,
+      icon: unknown,
+    ): { type: unknown } => {
+      const tab = internals.PaneTab({
+        icon: internals.resolveIcon(icon, 14),
+        label: "对话",
+        subtitle: "",
+        active: true,
+        onMouseDown: (): void => {},
+        onClose: (): void => {},
+      });
+      const slot = tab.children.find(
+        (one) => (one as { props?: Record<string, unknown> })?.props?.["className"] === "pw-tab-icon",
+      ) as { children: unknown[] } | undefined;
+      return slot?.children?.[0] as { type: unknown };
+    };
+
+    it("Node 侧的 { host } 一路活到标签上，画出来不是兜底问号", () => {
+      const internals = loadInternals(withIcons);
+      const merged = internals.mergeKinds(
+        [{ id: "chat", label: "对话", icon: { host: "IconQueueOutline14" }, src: "/?pane=chat" }],
+        [],
+      );
+      expect(merged[0]?.icon).toEqual({ host: "IconQueueOutline14" });
+      const painted = paint(internals, merged[0]?.icon);
+      expect(painted.type).toBe(IconQueueOutline14);
+      // 跟兜底那枚**当场比一次**：事故的表现正是「四枚标签的 svg 签名一模一样」
+      const fallback = internals.resolveIcon({ host: "IconQuestionOutline14" }, 14) as { type: unknown };
+      expect(painted.type).not.toBe(fallback.type);
+    });
+
+    it("组件形态给的 React 元素 / 组件也原样透传", () => {
+      const internals = loadInternals(withIcons);
+      const element = { $$typeof: Symbol.for("react.element"), type: "svg" };
+      const Glyph = (): null => null;
+      const merged = internals.mergeKinds(
+        [],
+        [
+          { id: "star", label: "星轨", icon: element, component: Glyph },
+          { id: "map", label: "图", icon: Glyph, component: Glyph },
+        ],
+      );
+      expect(merged[0]?.icon).toBe(element);
+      expect(merged[1]?.icon).toBe(Glyph);
+    });
+
+    it("字符串那一档照旧（老第三方零改动），认不出的形状收成 null 交给兜底", () => {
+      const internals = loadInternals(withIcons);
+      const merged = internals.mergeKinds(
+        [
+          { id: "a", label: "甲", icon: "🪐", src: "/a" },
+          { id: "b", label: "乙", icon: 42, src: "/b" },
+          { id: "c", label: "丙", icon: "   ", src: "/c" },
+          { id: "d", label: "丁", src: "/d" },
+        ],
+        [],
+      );
+      expect(merged.map((one) => one.icon)).toEqual(["🪐", null, null, null]);
+      // null 那几个画出来才是问号——兜底发生在 resolveIcon，不在搬运这一步
+      expect(paint(internals, merged[1]?.icon).type).toBe(IconQuestionOutline14);
+    });
+
+    it("组件那份「有效才覆盖」：没给图标就留着 Node 侧那条的", () => {
+      const internals = loadInternals(withIcons);
+      const src = [{ id: "star", label: "星轨", icon: { host: "IconQueueOutline14" }, src: "/pane-star" }];
+      const Glyph = (): null => null;
+      // 组件那份没给 icon
+      expect(internals.mergeKinds(src, [{ id: "star", label: "星轨", component: Glyph }])[0]?.icon).toEqual({
+        host: "IconQueueOutline14",
+      });
+      // 给了坏形状也一样不覆盖
+      expect(internals.mergeKinds(src, [{ id: "star", icon: 42, component: Glyph }])[0]?.icon).toEqual({
+        host: "IconQueueOutline14",
+      });
+      // 给了有效的才盖
+      expect(internals.mergeKinds(src, [{ id: "star", icon: "🪐", component: Glyph }])[0]?.icon).toBe("🪐");
+    });
   });
 
   it("形状不对的一律跳过，不抛——一条坏数据不该让整个工作台空白", () => {

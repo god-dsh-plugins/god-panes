@@ -297,6 +297,35 @@ window.__ModuleLoader__.load({
     const warnedIcons = new Set();
 
     /**
+     * 把描述符里的 `icon` 收窄成「契约认的三种形状之一，或者 `null`」。
+     *
+     * 合并两份清单时用（`mergeKinds`）——那一步只搬运、不渲染，所以只判形状，认不出就交
+     * `null` 给 `resolveIcon` 去兜底，不在这儿替它决定画什么。
+     *
+     * > **这个函数是一次实测事故换来的。** 老写法在 `mergeKinds` 里写的是
+     * > `typeof kind.icon === "string" ? kind.icon : ""` ——`icon` 还只有「字符串」一种形状
+     * > 时它没错；扩成三种之后，`{ host: "IconQueueOutline14" }` 被这一行当场扔成空串，
+     * > 四枚原生窗格的标签图标于是**全变成兜底问号**。两头都是好的：Node 侧发出去的 JSON
+     * > 里 `host` 好端端在，`resolveIcon` 单独调也解得出宿主组件——**坏在中间那段搬运**，
+     * > 而当时的门禁正好一头一尾各验了一遍、没有一条穿过中间。
+     * >
+     * > 契约字段换形状时，**沿途每一段搬运都要跟着换**，光改两端不算改完。
+     *
+     * @param {unknown} icon 描述符里的那个字段
+     * @returns {any} 三种形状之一；认不出来是 null
+     */
+    function normalizeIcon(icon) {
+      if (typeof icon === "string") return icon.trim() === "" ? null : icon;
+      if (typeof icon === "function") return icon;
+      if (icon !== null && icon !== undefined && typeof icon === "object") {
+        const host = /** @type {Record<string, unknown>} */ (icon).host;
+        if (typeof host === "string" && host.trim() !== "") return { host };
+        if (/** @type {Record<string, unknown>} */ (icon).$$typeof !== undefined) return icon;
+      }
+      return null;
+    }
+
+    /**
      * 把描述符里的 `icon` 变成一个能画出来的东西。**三种形状**：
      *
      * | 写法 | 谁能给 | 画成 |
@@ -1573,7 +1602,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      *
      * @param {unknown} srcKinds `/panes/kinds` 那份（静态页形态）
      * @param {object[]} views `paneViews.list()` 那份（组件形态）
-     * @returns {{id: string, label: string, icon: string, description: string,
+     * **`icon` 原样搬运、不收窄成字符串**（三种形状见 `normalizeIcon`）——那一行曾经把
+     * `{ host }` 扔成空串，四枚原生窗格的图标全成了兜底问号。
+     *
+     * @returns {{id: string, label: string, icon: any, description: string,
      *            group: string, src: string | null, component: Function | null}[]} 合并后的清单
      */
     function mergeKinds(srcKinds, views) {
@@ -1585,7 +1617,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         merged.set(kind.id, {
           id: kind.id,
           label: typeof kind.label === "string" && kind.label !== "" ? kind.label : kind.id,
-          icon: typeof kind.icon === "string" ? kind.icon : "",
+          // 三种形状照原样搬过去，认不出的交 null——**别在这儿把对象扔成空串**，
+          // 那正是四枚原生窗格图标全变问号那次事故
+          icon: normalizeIcon(kind.icon),
           description: typeof kind.description === "string" ? kind.description : "",
           group: kind.group === "native" ? "native" : "third",
           src: kind.src,
@@ -1600,7 +1634,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         merged.set(view.id, {
           id: view.id,
           label: typeof view.label === "string" && view.label !== "" ? view.label : (before?.label ?? view.id),
-          icon: typeof view.icon === "string" && view.icon !== "" ? view.icon : (before?.icon ?? ""),
+          // 「有效才覆盖」：组件那份给了认得出的图标才盖掉 Node 侧那条，
+          // 没给（或给了坏形状）就留着原来那个
+          icon: normalizeIcon(view.icon) ?? before?.icon ?? null,
           description:
             typeof view.description === "string" ? view.description : (before?.description ?? ""),
           group: view.group === "native" ? "native" : "third",
