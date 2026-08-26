@@ -120,10 +120,10 @@ window.__ModuleLoader__.load({
      * @type {{key: string, selector: string, purpose: string, applies?: string}[]}
      */
     const DOM_CONTRACT = [
-      { key: "AppFrame", selector: 'div[class*="_frame"]', purpose: "三列 grid 的容器，裁剪从覆盖它的 grid-template 开始" },
+      { key: "AppFrame", selector: 'div[class*="_frame"]', purpose: "三列 grid 的容器。裁剪从覆盖它的 grid-template 开始；工作台还往它身上挂井色底、并按它的 data-sidebar-collapsed / data-details-collapsed 判两列开合" },
       { key: "中间列", selector: 'div[class*="_centerCol"]', purpose: "对话 / 轨迹 / 输入框三种窗格留的就是这一列" },
-      { key: "详情列", selector: 'div[class*="_detailsCol"]', purpose: "「工具详情」窗格留这一列" },
-      { key: "侧栏列", selector: 'div[class*="_sidebarCol"]', purpose: "内容格要连它一起收掉（一格里只留一列）" },
+      { key: "详情列", selector: 'div[class*="_detailsCol"]', purpose: "「工具详情」窗格留这一列；工作台里它也是一张卡（开着才画边）" },
+      { key: "侧栏列", selector: 'div[class*="_sidebarCol"]', purpose: "内容格要连它一起收掉（一格里只留一列）；工作台里它是左边那张卡——外边距、圆角、卡边都覆盖在它身上，断了侧栏就退回贴边的老样子" },
       { key: "会话页头", selector: 'div[class*="_centerCol"] header[class*="_header"]', purpose: "内容格要收掉它（格子自己的标题栏已经写了类型）。注意是 header 标签不是 div" },
       { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容" },
       { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管。两条把手一起有无：侧栏那条只在侧栏展开时渲染、详情那条只在详情列打开时渲染，两列都收着就一枚都没有", applies: "anyColumnHandle" },
@@ -2168,32 +2168,64 @@ ${S["AppFrame"]} {
 .pw-divider:hover::before { background: var(--pw-accent); transition-delay: 300ms; }
 /* 拖动中常亮，且没有那 300ms——手已经按下去了，还等就是迟钝 */
 .pw-divider.is-dragging::before { background: var(--pw-accent); transition-delay: 0ms; }
-/* ── 侧栏跟舞台之间那道缝 ──────────────────────────────────────────────────
+/* ── 宿主那三列也进卡片布局 ────────────────────────────────────────────────
+   **只在工作台页注入**（injectWorkbenchStyle 只有 installWorkbench 调），普通界面零影响。
+   一律用 [class*="…"] 认 CSS module 的语义类名、**不碰哈希本体**——那半截每次构建都变。
+   特异度 (0,1,1) 压得过宿主自己那条 (0,1,0)，不必写 !important。 */
+${S["AppFrame"]} { background: var(--pw-well); }
+/* 侧栏成卡。右边只让 GAP/2——另一半由舞台让，中间那 8px 正好是宿主那条拖拽把手
+   （margin-left: -4px 骑在列边界上），于是「侧栏卡 | 把手 | 舞台」三段严丝合缝。
+   宿主原来那条 border-right 是它当年唯一的边，现在整圈都有边了，连它一起换掉免得右边
+   出现两道。height 与 margin 两样都写：grid item 拉伸时 margin 已经够了，但显式高度能
+   挡住 align-self 被别处改掉的情形，侧栏内部的滚动区照旧按 100% 铺。 */
+${S["AppFrame"]} > ${S["侧栏列"]} {
+  box-sizing: border-box;
+  margin: ${GAP}px ${GAP / 2}px ${GAP}px ${GAP}px;
+  height: calc(100% - ${GAP * 2}px);
+  border: 1px solid var(--pw-line);
+  border-radius: var(--pw-radius);
+}
+/* **收成 56px 轨时不成卡**：44px 的内宽塞不下边距，那排图标会挤成歪的一列。退回宿主原样
+   ——一条 border-right，没有圆角没有外边距 */
+${S["AppFrame"]}[data-sidebar-collapsed] > ${S["侧栏列"]} {
+  margin: 0; height: 100%; border: 0; border-radius: 0;
+  border-right: 1px solid var(--pw-line);
+}
+/* 详情列同款，左边那一半由它让（对面是详情那条拖拽把手） */
+${S["AppFrame"]} > ${S["详情列"]} {
+  box-sizing: border-box;
+  margin: ${GAP}px ${GAP}px ${GAP}px ${GAP / 2}px;
+  height: calc(100% - ${GAP * 2}px);
+  border: 1px solid var(--pw-line);
+  border-radius: var(--pw-radius);
+}
+/* 关着的时候列宽是 0，但**边框不会跟着变 0**：box-sizing: border-box 下宽度被钳到边框那
+   两像素，屏幕右边会多出一条竖线。所以关着就整个不画 */
+${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
+  margin: 0; height: 100%; border: 0; border-radius: 0;
+}
+/* ── 侧栏跟舞台之间那道沟 ──────────────────────────────────────────────────
    宿主 AppFrame 在侧栏边上本来就渲染着一条**没有任何视觉**的 8px 拖拽热区
    （div[data-side="sidebar"]，行内 left = 侧栏宽 px，加 margin-left: -4px，
-   拖动中带 data-dragging="true"）。工作台把自己那套分割线视觉画到它身上，于是页面
-   里所有的缝——格与格之间的、侧栏与舞台之间的——是同一种东西。
+   拖动中带 data-dragging="true"）。它的宽度**正好等于 GAP**，而侧栏卡与舞台各让一半，
+   于是这条把手不多不少填满那道沟——工作台里所有的沟因此是同一种东西、同一个宽度。
 
-   **只认 data-side 属性、不碰哈希类名**：那个类名每次构建都变。侧栏那根 border-right
-   落在热区内部第 3~4px（热区左沿 = 侧栏宽 - 4，边线 = 侧栏宽 - 1），所以我们这根就画
-   在 left: 3px 上，正压着它，不会出现双线（沙箱实测：::before 落在 x=279–280，宿主边线
-   0.67px 也在那儿，无双线）。
+   **只认 data-side 属性、不碰哈希类名**：那个类名每次构建都变。
 
-   **加粗时往左长，不往右长。** 工作台的画布住 overlay 层（z-index 20）、从中列左沿铺开，
-   而这条把手 z-index 只有 2——画布会盖住它右半那 4px。常显那 1px 在 x=侧栏宽-1，露在外面
-   没事；变 2px 时要是往右长（left: 3px; width: 2px）就有一半钻到画布底下，看着像半根线。
-   写成 left: 2px 之后整根都待在侧栏那一侧。热区剩下的可点范围也只剩左半 4px——跟 VS Code
-   的 sash 一样宽，够用。 */
+   视觉跟格与格之间那道沟一模一样：平时什么都不画（沟本身就是分隔），hover 延迟 300ms 或
+   正在拖时，在沟里居中亮 2px。早先那版要在这儿画一根常显 1px、还得为「舞台盖住把手右半」
+   把加粗方向掰到左边——改成卡片布局之后舞台从沟的右沿才开始，把手整条露在外面，那些将就
+   一起没有了。 */
 [data-side="sidebar"]::before {
-  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px;
-  background: var(--pw-line);
-  transition: background-color 90ms linear, width 90ms linear, left 90ms linear;
+  content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+  transform: translateX(-50%); background: transparent;
+  transition: background-color 90ms linear;
 }
 [data-side="sidebar"]:hover::before {
-  background: var(--pw-accent); left: 2px; width: 2px; transition-delay: 300ms;
+  background: var(--pw-accent); transition-delay: 300ms;
 }
 [data-side="sidebar"][data-dragging="true"]::before {
-  background: var(--pw-accent); left: 2px; width: 2px; transition-delay: 0ms;
+  background: var(--pw-accent); transition-delay: 0ms;
 }
 /* 落点提示：中性灰半透明色块，没有边框也没有圆角（VS Code 的 dropBackground 就是灰的）。
    用强调色画会让「往这儿放」看起来像「这一格被选中了」 */

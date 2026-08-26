@@ -1258,15 +1258,36 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
     expect(css).not.toContain("display: none");
   });
 
-  // 侧栏跟舞台之间那道缝吃的是宿主一条**未公开的 data 属性**：AppFrame 在侧栏边上渲染
-  // 一条没有任何视觉的 8px 拖拽热区，我们把自己那套分割线画上去。只认属性、不碰哈希
-  // 类名——那个类名每次构建都变。
-  it("侧栏那道缝的规则在场，且只认 data-side 属性", () => {
+  // 侧栏 / 详情列在工作台里也是卡：外边距 + 圆角 + 卡边覆盖在宿主那两列上。收起态要有覆盖
+  // ——56px 轨的 44px 内宽塞不下边距，那排图标会挤成歪的一列；详情列关着时宽度是 0，
+  // border-box 下宽度被钳到边框那两像素，屏幕右边会多出一条竖线。
+  it("宿主那三列进卡片布局，两种收起态各有覆盖", () => {
+    const { css } = applyWorkbench();
+    // 井色落在 .frame 上：侧栏卡、舞台卡之间露出来的都是它
+    expect(css).toContain('div[class*="_frame"] { background: var(--pw-well); }');
+    expect(css).toContain('div[class*="_frame"] > div[class*="_sidebarCol"] {');
+    expect(css).toContain('div[class*="_frame"][data-sidebar-collapsed] > div[class*="_sidebarCol"] {');
+    expect(css).toContain('div[class*="_frame"] > div[class*="_detailsCol"] {');
+    expect(css).toContain('div[class*="_frame"][data-details-collapsed] > div[class*="_detailsCol"] {');
+    // 沟是 GAP 的一半 + 另一半：侧栏卡右边只让 4，剩下的由舞台让，把手正好填满中间
+    expect(css).toMatch(/> div\[class\*="_sidebarCol"\] \{[^}]*margin: 8px 4px 8px 8px/);
+    expect(css).toMatch(/> div\[class\*="_detailsCol"\] \{[^}]*margin: 8px 8px 8px 4px/);
+    // 认的是 CSS module 的语义类名，**不碰哈希本体**——那半截每次构建都变
+    expect(css).not.toMatch(/\.[A-Za-z0-9]{4,}_sidebarCol/);
+  });
+
+  // 侧栏跟舞台之间那道沟吃的是宿主一条**未公开的 data 属性**：AppFrame 在侧栏边上渲染
+  // 一条没有任何视觉的 8px 拖拽热区，宽度正好等于 GAP，我们把那道沟的视觉画上去。
+  // 只认属性、不碰哈希类名——那个类名每次构建都变。
+  it("侧栏那道沟的规则在场，且只认 data-side 属性", () => {
     const { css } = applyWorkbench();
     expect(css).toContain('[data-side="sidebar"]::before');
     expect(css).toContain('[data-side="sidebar"][data-dragging="true"]::before');
-    // 这条规则只在工作台注入，普通界面零影响——裸页面那条分支根本不调
-    // injectWorkbenchStyle，所以拿裸页面再跑一遍，样式表里一个 .pw-* 都不该有
+    // 跟格与格之间那道沟同一套：平时什么都不画，hover / 拖动才亮
+    expect(css).toMatch(/\[data-side="sidebar"\]::before \{[^}]*background: transparent/);
+    // **普通界面一根毛不动**——这是用户从头到尾的边界。裸页面那条分支根本不调
+    // injectWorkbenchStyle，所以拿裸页面再跑一遍，注入的样式里不该有任何一条碰宿主三列
+    // 或那两条把手的规则
     const styles: { textContent?: string }[] = [];
     const bare = loadBundle("", false, {}, {
       head: {
@@ -1293,7 +1314,12 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
         factory();
       },
     });
-    expect(styles.map((one) => one.textContent ?? "").join("\n")).not.toContain("data-side");
+    const bareCss = styles.map((one) => one.textContent ?? "").join("\n");
+    expect(bareCss).not.toContain("data-side");
+    expect(bareCss).not.toContain("_sidebarCol");
+    expect(bareCss).not.toContain("_detailsCol");
+    expect(bareCss).not.toContain("_frame");
+    expect(bareCss).not.toContain("--pw-");
   });
 
   // 契约自检清单里得有这两条：一条是侧栏缝那个未公开的 data 属性，一条是画布搬到
