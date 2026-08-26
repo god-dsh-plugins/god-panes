@@ -2235,24 +2235,63 @@ ${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
   border: 1px solid var(--pw-float-line);
 }
 .pw-ghost-hint { flex: none; font-size: 11px; color: var(--pw-text-dim); }
-.pw-pick { display: flex; flex-direction: column; gap: 2px; }
+/* ── 「打开其他服务」弹窗：照 VS Code 的快速选择面板 ────────────────────────
+   上一版每一行是一颗宿主 Button——它把子元素居中、按内容收缩，一列行项于是错位成阶梯；
+   描述一长就换行、把下一行的标题顶得叠在一起。行项要的是**三列对齐的表格行**，不是
+   「一颗按钮」，所以下面全是原生元素自己排。 */
+div.pw-pick-modal { width: min(520px, calc(100vw - 40px)); }
+.pw-pick { display: flex; flex-direction: column; min-height: 0; }
+.pw-pick-search { flex: none; width: 100%; margin-bottom: 6px; }
+/* 降级成裸 input 时自己上一套皮。挂的是**多出来的那个类名**、不靠特异度去压宿主 Input：
+   宿主在场时这一条压根不匹配，扒不到人家的皮 */
+.pw-pick-search-bare {
+  box-sizing: border-box; padding: 6px 10px; font: inherit; font-size: 13px;
+  color: var(--pw-text); background: transparent; outline: none;
+  border: 1px solid var(--pw-line); border-radius: 6px;
+}
+.pw-pick-search-bare:focus { border-color: var(--pw-accent); }
+.pw-pick-search-bare::placeholder { color: var(--pw-text-dim); }
+.pw-pick-list {
+  flex: 1; min-height: 0; max-height: min(70vh, 560px); overflow: auto;
+  display: flex; flex-direction: column;
+}
 .pw-pick-group {
   padding: 10px 4px 4px; font-size: 11px; letter-spacing: 0.2px; color: var(--pw-text-dim);
 }
+/* 三列：图标 / 两行文字 / 徽标。列宽固定，描述再长也对得齐 */
 .pw-pick-item {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 8px 10px; cursor: pointer; border: 0; border-radius: 8px;
-  font: inherit; text-align: left; color: inherit; background: transparent;
+  display: grid; grid-template-columns: 16px 1fr auto; column-gap: 10px; align-items: center;
+  width: 100%; padding: 7px 10px; border-radius: 6px;
+  cursor: pointer; font: inherit; text-align: left; color: inherit;
+  background: transparent; border: 0;
 }
 .pw-pick-item:hover { background: var(--pw-tab-hover); }
+/* 当前项：↑↓ 落在哪儿、鼠标最后划过哪儿。**一次只有一个** */
+.pw-pick-item.is-current { background: var(--pw-tab-active); }
 .pw-pick-icon {
-  flex: none; width: 18px; height: 18px; display: grid; place-items: center;
-  font-size: 15px; line-height: 1;
+  width: 16px; height: 16px; display: grid; place-items: center;
+  font-size: 14px; line-height: 1;
 }
 .pw-pick-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.pw-pick-label { font-size: 13px; color: var(--pw-text); line-height: 1.2; }
-.pw-pick-desc { font-size: 11.5px; color: var(--pw-text-dim); line-height: 1.3; }
-.pw-pick-badge { flex: none; font-size: 11px; color: var(--pw-accent); }
+.pw-pick-label { font-size: 13px; color: var(--pw-text); line-height: 1.3; }
+/* 描述**单行 ellipsis**：换行会把下一行的标题顶下去，整列节奏就散了。完整那句进 title */
+.pw-pick-desc {
+  font-size: 12px; color: var(--pw-text-dim); line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 徽标是**灰色小胶囊**，不是亮蓝文字——它只是个注脚，不该比标题还抢眼 */
+.pw-pick-badge {
+  font-size: 11px; line-height: 1.4; white-space: nowrap; color: var(--pw-text-dim);
+  padding: 1px 6px; border: 1px solid var(--pw-line); border-radius: 999px;
+}
+.pw-pick-empty { padding: 14px 10px; font-size: 12px; color: var(--pw-text-dim); }
+/* 底部提示：一行小字，跟列表之间一条分隔线。上一版把这句话放在标题下当副标题——
+   那是一行跟标题同宽的大字，比列表本身还占地方 */
+.pw-pick-foot {
+  flex: none; margin-top: 8px; padding-top: 8px;
+  border-top: 1px solid var(--pw-line);
+  font-size: 12px; line-height: 1.5; color: var(--pw-text-dim);
+}
 .pw-toast {
   position: absolute; right: 14px; bottom: 14px; z-index: 50;
   padding: 6px 12px; font-size: 12px; border-radius: 8px;
@@ -2264,12 +2303,23 @@ ${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
   align-items: center; justify-content: center; background: var(--pw-mask);
 }
 .pw-fallback-card {
-  width: min(440px, calc(100vw - 40px)); max-height: min(72vh, 540px);
-  display: flex; flex-direction: column; overflow: auto; padding: 14px 16px 16px;
+  width: min(520px, calc(100vw - 40px)); max-height: min(78vh, 620px);
+  display: flex; flex-direction: column; overflow: hidden; padding: 14px 16px 16px;
   border-radius: 12px;
   color: var(--pw-text); background: var(--pw-float-bg);
   border: 1px solid var(--pw-float-line);
 }
+/* 标题栏与那枚 ×：Modal 在场时是它给的，兜底这条路得自己画一遍 */
+.pw-fallback-head {
+  flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 10px;
+}
+.pw-fallback-title { flex: 1; margin: 0; font-size: 15px; font-weight: 600; color: var(--pw-text); }
+.pw-fallback-close {
+  flex: none; width: 24px; height: 24px; display: grid; place-items: center;
+  padding: 0; cursor: pointer; line-height: 0; border-radius: 6px;
+  color: var(--pw-text-dim); background: transparent; border: 0;
+}
+.pw-fallback-close:hover { color: var(--pw-text); background: var(--pw-tab-hover); }
 `;
       document.head.appendChild(style);
     }
@@ -2359,56 +2409,195 @@ ${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
       });
     }
 
+    /** 「＋」弹窗底部那行提示。写死在这儿是为了门禁与文档能引同一句话 */
+    const PICKER_HINT = "选一个，然后在工作台上点一下决定它放哪儿 · ↑↓ 选择 · Enter 确认 · Esc 取消";
+
     /**
-     * 「＋ 打开其他服务」那个弹窗。用宿主的 `Modal`（拿不到就退回一层自己画的遮罩），
-     * 每一项是一颗 `Button`。
+     * 按一句话过滤窗格清单。
+     *
+     * 三个字段都搜：`label`（人记得住的那个名字）、`description`（记不住名字时记得住那句
+     * 说明）、`id`（第三方插件的作者多半按 id 想）。子串、不分大小写、空串全返。
+     *
+     * **坏项一律先扔掉，空串那条路也扔**——它顺带就是「把清单收干净」的那道口子，
+     * 渲染那边拿到的每一项都能安全地读 `.group` / `.label`，不必到处再判一次 null。
+     *
+     * @param {object[]} kinds 合并后的清单
+     * @param {string} query 搜索框里的那句话
+     * @returns {object[]} 过滤后的清单，顺序不动
+     */
+    function filterKinds(kinds, query) {
+      const list = (Array.isArray(kinds) ? kinds : []).filter(
+        (one) => one !== null && typeof one === "object",
+      );
+      const needle = typeof query === "string" ? query.trim().toLowerCase() : "";
+      if (needle === "") return list;
+      return list.filter((one) => {
+        const hay = `${one.label ?? ""}\n${one.description ?? ""}\n${one.id ?? ""}`.toLowerCase();
+        return hay.includes(needle);
+      });
+    }
+
+    /**
+     * ↑↓ 把「当前项」挪一格。**越界回绕**，而且跨分组——人看到的是一条竖着的列表，
+     * 分组标题只是插在中间的字，不该挡住方向键。
+     *
+     * 当前项不在范围内时（清单刚被过滤短了、或者还没有当前项）从边上起步：往下从第一项，
+     * 往上从最后一项。
+     *
+     * @param {number} index 此刻的当前项下标
+     * @param {number} delta +1 / -1
+     * @param {number} count 一共几项
+     * @returns {number} 新的下标；一项都没有时是 -1
+     */
+    function stepCurrent(index, delta, count) {
+      if (!Number.isInteger(count) || count <= 0) return -1;
+      if (!Number.isInteger(index) || index < 0 || index >= count) return delta >= 0 ? 0 : count - 1;
+      return (((index + delta) % count) + count) % count;
+    }
+
+    /**
+     * 「＋ 打开其他服务」那个弹窗。外壳用宿主的 `Modal`，拿不到就退回一层自己画的遮罩
+     * ——**两条路装的是同一份内容**。
+     *
+     * 关着的时候连内部组件都不挂：那样每次打开都是一次全新的挂载，搜索框空的、当前项回到
+     * 第一项，不必自己写「打开时重置」。
      *
      * @param {{ open: boolean, kinds: object[], onPick: (id: string) => void,
      *           onClose: () => void }} props
      */
     function KindPicker({ open, kinds, onPick, onClose }) {
       if (!open) return null;
-      const group = (title, list) =>
+      return h(KindPickerBody, { kinds, onPick, onClose });
+    }
+
+    /**
+     * 弹窗内容本体：搜索框 + 分组列表 + 底部提示，照 VS Code 的快速选择面板。
+     *
+     * > **每一行不用宿主 `Button`。** 那是上一版的写法，实物看下来不成：`Button` 把子元素
+     * > 居中、按内容收缩，一列行项于是错位成阶梯；描述一长就换行、把下一行的标题顶得叠在
+     * > 一起。行项要的是「三列对齐的表格行」，不是「一颗按钮」——所以用原生 `button` 自己
+     * > 排 grid：`16px | 1fr | auto`，图标、两行文字、徽标，列宽固定，描述再长也对得齐
+     * > （描述单行 ellipsis，完整那句进 `title`）。
+     *
+     * @param {{ kinds: object[], onPick: (id: string) => void, onClose: () => void }} props
+     */
+    function KindPickerBody({ kinds, onPick, onClose }) {
+      const [query, setQuery] = React.useState("");
+      const [current, setCurrent] = React.useState(0);
+      const rootRef = React.useRef(null);
+
+      // 空查询过一遍，得到的就是「收干净的全清单」——「一个都没注册」与「一条都没匹配上」
+      // 是两句不同的话，得各有各的判据
+      const all = filterKinds(kinds, "");
+      const visible = filterKinds(all, query);
+      const native = visible.filter((one) => one.group === "native");
+      const third = visible.filter((one) => one.group !== "native");
+      // 分组之后再拉平成一条**视觉顺序**——↑↓ 跨分组走的就是它
+      const flat = [...native, ...third];
+      // 过滤之后条数会变短，当前项夹回范围内：不夹的话 Enter 会选到一个已经不在的项
+      const index = flat.length === 0 ? -1 : Math.min(current, flat.length - 1);
+
+      // 打开就聚焦搜索框。`autoFocus` 是主路，这一下是保险——宿主 Modal 挂载后可能自己
+      // 抢一次焦点，那时 autoFocus 已经过去了
+      React.useEffect(() => {
+        rootRef.current?.querySelector?.("input")?.focus?.();
+      }, []);
+
+      /**
+       * 键盘：挂在**弹窗根上**（不是 window），冒泡阶段。搜索框在它里面，所以在输入框里
+       * 敲 ↑↓ / Enter 一样生效，而左右键、退格这些一个都不拦——那是输入框自己的事。
+       *
+       * **Esc 不 `preventDefault` 也不 `stopPropagation`**：宿主 `Modal` 自己也听 Esc，
+       * 让它照收。两条路最后都落到同一个 `onClose`（`setPicking(false)`），重复调是幂等的
+       * ——抢着拦下来反而会在「宿主先收到」的那种实现下把自己这条变成死代码。
+       */
+      const onKeyDown = (event) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          // 拦掉：不拦的话输入框的光标会跳到头/尾、列表还会跟着滚一屏
+          event.preventDefault();
+          setCurrent(stepCurrent(index, event.key === "ArrowDown" ? 1 : -1, flat.length));
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          const picked = flat[index];
+          if (picked !== undefined) onPick(picked.id);
+          return;
+        }
+        if (event.key === "Escape") onClose();
+      };
+
+      const row = (kind, at) =>
+        h(
+          "button",
+          {
+            key: kind.id,
+            type: "button",
+            className: `pw-pick-item${at === index ? " is-current" : ""}`,
+            onClick: () => onPick(kind.id),
+            // 鼠标划到哪儿，哪儿就是当前项——键盘与鼠标共用同一个「当前」，一次只有一个
+            onMouseEnter: () => setCurrent(at),
+          },
+          h("span", { className: "pw-pick-icon" }, resolveIcon(kind.icon, 16)),
+          h(
+            "span",
+            { className: "pw-pick-text" },
+            h("span", { className: "pw-pick-label" }, kind.label),
+            kind.description === ""
+              ? null
+              : h("span", { className: "pw-pick-desc", title: kind.description }, kind.description),
+          ),
+          // 徽标**只给第三方**：原生那六种全是一个来路，标了等于没标，白占一列注意力
+          kind.group === "native"
+            ? null
+            : h("span", { className: "pw-pick-badge" }, kind.component === null ? "静态页" : "组件"),
+        );
+
+      const section = (title, list, offset) =>
         list.length === 0
           ? null
           : [
               h("div", { className: "pw-pick-group", key: `g:${title}` }, title),
-              ...list.map((kind) =>
-                h(
-                  primitives.Button ?? "button",
-                  {
-                    key: kind.id,
-                    type: "button",
-                    className: "pw-pick-item",
-                    onClick: () => onPick(kind.id),
-                    // `variant` 是 Button 自己的 prop；降级成裸 <button> 时不能带上——
-                    // React 会把认不出的 prop 原样写成 DOM 属性并在控制台念叨
-                    ...(primitives.Button === undefined ? {} : { variant: "ghost" }),
-                  },
-                  h("span", { className: "pw-pick-icon" }, resolveIcon(kind.icon, 16)),
-                  h(
-                    "span",
-                    { className: "pw-pick-text" },
-                    h("span", { className: "pw-pick-label" }, kind.label),
-                    kind.description === ""
-                      ? null
-                      : h("span", { className: "pw-pick-desc" }, kind.description),
-                  ),
-                  // 有组件形态的标一下：那种格子零 iframe，值得让人知道
-                  kind.component === null ? null : h("span", { className: "pw-pick-badge" }, "组件"),
-                ),
-              ),
+              ...list.map((kind, at) => row(kind, offset + at)),
             ];
+
+      const SearchInput = primitives.Input ?? "input";
+      const searchProps = {
+        // 那一套皮**只在降级这条路上贴**，而「是不是降级」这件事 JS 这边是知道的：多挂一个
+        // 类名比在 CSS 里靠 `input.xxx` 的特异度去猜「宿主 Input 会不会把 className 落到
+        // input 本体上」可靠得多——猜错了就是我们把宿主输入框的皮扒了
+        className: `pw-pick-search${primitives.Input === undefined ? " pw-pick-search-bare" : ""}`,
+        type: "text",
+        value: query,
+        placeholder: "搜索窗格…",
+        autoFocus: true,
+        "aria-label": "搜索窗格",
+        onChange: (event) => {
+          setQuery(event.target.value);
+          // 过滤之后当前项回到第一项：留在原地多半指着一个已经被过滤掉的东西
+          setCurrent(0);
+        },
+        // `icon` 是宿主 Input 自己的 prop；降级成裸 <input> 时不能带上——React 会把认不出的
+        // prop 原样写成 DOM 属性并在控制台念叨
+        ...(primitives.Input === undefined ? {} : { icon: hostIcon("IconSearchOutline16", 14) }),
+      };
+
       const body = h(
         "div",
-        { className: "pw-pick" },
-        kinds.length === 0
-          ? h("div", { className: "pw-pick-desc" }, "还没有插件注册窗格")
-          : [
-              group("原生窗格", kinds.filter((one) => one.group === "native")),
-              group("第三方窗格", kinds.filter((one) => one.group !== "native")),
-            ],
+        { className: "pw-pick", ref: rootRef, onKeyDown },
+        h(SearchInput, searchProps),
+        h(
+          "div",
+          { className: "pw-pick-list" },
+          all.length === 0
+            ? h("div", { className: "pw-pick-empty" }, "还没有插件注册窗格")
+            : flat.length === 0
+              ? h("div", { className: "pw-pick-empty" }, "没有匹配的窗格")
+              : [section("原生窗格", native, 0), section("第三方窗格", third, native.length)],
+        ),
+        h("div", { className: "pw-pick-foot" }, PICKER_HINT),
       );
+
       if (primitives.Modal !== undefined) {
         return h(
           primitives.Modal,
@@ -2417,12 +2606,15 @@ ${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
             onClose,
             title: "打开其他服务",
             closeLabel: "关闭",
-            description: "选一个，然后在工作台上点一下决定它放哪儿",
+            // 宽度走 Modal 的 className 口子；用 div.xxx 提一档特异度，免得跟宿主自己那条
+            // 单类名规则拼「谁在样式表里靠后」
+            className: "pw-pick-modal",
           },
           body,
         );
       }
-      // 兜底：宿主没把 primitives 共享进模块表时也得能用（契约自检格能看出是哪种情形）
+      // 兜底：宿主没把 primitives 共享进模块表时也得能用（契约自检格能看出是哪种情形）。
+      // 标题栏与那枚 × 得自己画一遍——Modal 在场时它们是 Modal 给的
       return h(
         "div",
         {
@@ -2432,7 +2624,21 @@ ${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
             if (event.target === event.currentTarget) onClose();
           },
         },
-        h("div", { className: "pw-fallback-card", role: "dialog", "aria-modal": "true", "aria-label": "打开其他服务" }, body),
+        h(
+          "div",
+          { className: "pw-fallback-card", role: "dialog", "aria-modal": "true", "aria-label": "打开其他服务" },
+          h(
+            "div",
+            { className: "pw-fallback-head" },
+            h("h2", { className: "pw-fallback-title" }, "打开其他服务"),
+            h(
+              "button",
+              { type: "button", className: "pw-fallback-close", "aria-label": "关闭", onClick: onClose },
+              hostIcon("IconCloseOutline16", 14) ?? ICON_CLOSE,
+            ),
+          ),
+          body,
+        ),
       );
     }
 
@@ -3467,6 +3673,10 @@ ${S["AppFrame"]}[data-details-collapsed] > ${S["详情列"]} {
       hintStyle,
       stageInsets,
       GAP,
+      // 「＋」弹窗那两段纯逻辑：过滤与 ↑↓ 回绕
+      filterKinds,
+      stepCurrent,
+      KindPickerBody,
       ghostStyle,
       resolveIcon,
       passedThreshold,

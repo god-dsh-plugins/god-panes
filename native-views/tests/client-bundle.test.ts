@@ -133,6 +133,9 @@ interface WorkbenchInternals {
   ) => void;
   stageInsets: () => { top: number; right: number; bottom: number; left: number };
   GAP: number;
+  filterKinds: (kinds: unknown, query: unknown) => { id: string }[];
+  stepCurrent: (index: number, delta: number, count: number) => number;
+  KindPickerBody: (props: Record<string, unknown>) => unknown;
   readLayout: (layoutApi: unknown) => { seed: number; tree: Record<string, unknown> } | null;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
   pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
@@ -1865,6 +1868,304 @@ describe("icon 三种形状：宿主图标名 / React 元素 / 字符串", () =>
     const { resolveIcon } = loadInternals(recordingHostRequire);
     const rendered = resolveIcon({ host: "IconSparkle16" }, 14) as { type: unknown };
     expect(rendered.type).toBe("svg");
+  });
+});
+
+describe("「打开其他服务」弹窗", () => {
+  /** 一份合并后清单的形状（mergeKinds 交出来的就是这个） */
+  const kind = (patch: Record<string, unknown>): Record<string, unknown> => ({
+    id: "x",
+    label: "某个窗格",
+    icon: "🪐",
+    description: "",
+    group: "third",
+    src: "/x",
+    component: null,
+    ...patch,
+  });
+  const sample = [
+    kind({ id: "chat", label: "对话", description: "当前会话的对话流", group: "native" }),
+    kind({ id: "trajectory", label: "轨迹", description: "探索轨迹视图", group: "native" }),
+    kind({ id: "star", label: "星轨", description: "当前仓的探索轨迹", component: (): null => null }),
+    kind({ id: "files", label: "文件", description: "按文件夹浏览" }),
+  ];
+
+  // ── 过滤 ────────────────────────────────────────────────────────
+  it("三个字段都搜：label / description / id，子串、不分大小写", () => {
+    const { filterKinds } = loadInternals();
+    // 名字
+    expect(filterKinds(sample, "轨").map((one) => one.id)).toEqual(["trajectory", "star"]);
+    // 描述——记不住名字的时候记得住那句说明
+    expect(filterKinds(sample, "文件夹").map((one) => one.id)).toEqual(["files"]);
+    // id：第三方插件的作者多半按 id 想。顺带验不分大小写
+    expect(filterKinds(sample, "STAR").map((one) => one.id)).toEqual(["star"]);
+  });
+
+  it("空串（含全空白）全返，顺序不动", () => {
+    const { filterKinds } = loadInternals();
+    expect(filterKinds(sample, "").map((one) => one.id)).toEqual(["chat", "trajectory", "star", "files"]);
+    expect(filterKinds(sample, "   ")).toHaveLength(4);
+  });
+
+  it("一条都不匹配就是空清单；清单本身是坏的也不炸", () => {
+    const { filterKinds } = loadInternals();
+    expect(filterKinds(sample, "查无此窗格")).toEqual([]);
+    expect(filterKinds(null, "对话")).toEqual([]);
+    expect(filterKinds([null, 42, ...sample], "对话").map((one) => one.id)).toEqual(["chat"]);
+  });
+
+  // ── ↑↓ ──────────────────────────────────────────────────────────
+  // 人看到的是一条竖着的列表，分组标题只是插在中间的字，不该挡住方向键——所以走的是
+  // 拉平之后那条顺序，回绕也跨分组。
+  it("↑↓ 越界回绕，跨分组", () => {
+    const { stepCurrent } = loadInternals();
+    expect(stepCurrent(0, 1, 4)).toBe(1);
+    expect(stepCurrent(3, 1, 4)).toBe(0); // 最后一项往下 → 回到第一项
+    expect(stepCurrent(0, -1, 4)).toBe(3); // 第一项往上 → 到最后一项
+    expect(stepCurrent(2, -1, 4)).toBe(1);
+  });
+
+  it("当前项不在范围内时从边上起步；一项都没有是 -1", () => {
+    const { stepCurrent } = loadInternals();
+    // 清单刚被过滤短了：往下从第一项、往上从最后一项
+    expect(stepCurrent(9, 1, 3)).toBe(0);
+    expect(stepCurrent(9, -1, 3)).toBe(2);
+    expect(stepCurrent(-1, 1, 3)).toBe(0);
+    expect(stepCurrent(0, 1, 0)).toBe(-1);
+  });
+
+  // ── 行项 ────────────────────────────────────────────────────────
+  /** 一棵假 React 树里的一个元素 */
+  interface El {
+    type: unknown;
+    props: Record<string, unknown>;
+    children: unknown[];
+  }
+  /** 把整棵树拍平成元素数组（section 会返回数组，所以要能穿过数组） */
+  const walk = (node: unknown, out: El[] = []): El[] => {
+    if (Array.isArray(node)) {
+      for (const one of node) walk(one, out);
+      return out;
+    }
+    if (node === null || typeof node !== "object") return out;
+    const el = node as El;
+    if (el.props !== undefined) out.push(el);
+    if (Array.isArray(el.children)) for (const kid of el.children) walk(kid, out);
+    return out;
+  };
+  /** 一次渲染的记事本：setState 收到了什么、onPick / onClose 有没有被叫 */
+  interface Log {
+    /** `[第几个 useState, 新值]`——0 是 query、1 是 current */
+    sets: [number, unknown][];
+    picked: string[];
+    closed: number;
+  }
+  /**
+   * 一只**可摆布**的 react 桩：`useState` 按调用顺序吐预设值（没预设就吐初值），setState
+   * 记账。KindPickerBody 里的顺序是 query、current 两个——摆好它们就能验「搜了一句之后
+   * 长什么样」「当前项落在第三行时是谁亮着」这些一次渲染看不到的状态。
+   */
+  const scriptedHost = (states: unknown[], log: Log): ((name: string) => unknown) => {
+    let slot = 0;
+    return (name: string): unknown => {
+      if (name !== "react") throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
+      return {
+        createElement: (type: unknown, props: Record<string, unknown>, ...children: unknown[]) => ({
+          type,
+          props: props ?? {},
+          children,
+        }),
+        useState: (initial: unknown) => {
+          const at = slot;
+          slot += 1;
+          return [
+            at < states.length ? states[at] : initial,
+            (next: unknown): void => {
+              log.sets.push([at, next]);
+            },
+          ];
+        },
+        useEffect: (): void => {},
+        useRef: (initial: unknown) => ({ current: initial }),
+        useMemo: (factory: () => unknown) => factory(),
+        useCallback: (fn: unknown) => fn,
+      };
+    };
+  };
+  /** 摆好状态渲染一次，树与记事本一起交出来 */
+  const renderWith = (kinds: unknown[], states: unknown[] = []): { els: El[]; log: Log } => {
+    const log: Log = { sets: [], picked: [], closed: 0 };
+    const { KindPickerBody } = loadInternals(scriptedHost(states, log));
+    const tree = KindPickerBody({
+      kinds,
+      onPick: (id: unknown): void => {
+        log.picked.push(String(id));
+      },
+      onClose: (): void => {
+        log.closed += 1;
+      },
+    });
+    return { els: walk(tree), log };
+  };
+  const render = (kinds: unknown[]): El[] => renderWith(kinds).els;
+  const byClass = (els: El[], name: string): El[] =>
+    els.filter((one) => String(one.props["className"] ?? "").split(" ").includes(name));
+  /** 往弹窗根上丢一个键，回报它拦了没有 */
+  const press = (els: El[], key: string): { prevented: number; stopped: number } => {
+    const seen = { prevented: 0, stopped: 0 };
+    const onKeyDown = byClass(els, "pw-pick")[0]?.props["onKeyDown"] as (event: unknown) => void;
+    onKeyDown({
+      key,
+      preventDefault: (): void => {
+        seen.prevented += 1;
+      },
+      stopPropagation: (): void => {
+        seen.stopped += 1;
+      },
+    });
+    return seen;
+  };
+
+  // 上一版每一行是一颗宿主 Button——它把子元素居中、按内容收缩，一列行项于是错位成阶梯。
+  // 行项要的是「三列对齐的表格行」，不是「一颗按钮」。
+  it("行项是原生 button，不是宿主 Button", () => {
+    const rows = byClass(render(sample), "pw-pick-item");
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect(row.type).toBe("button");
+      expect(row.props["type"]).toBe("button");
+    }
+  });
+
+  // 三列的列宽是**定死在 grid 上**的，不由内容撑——描述再长、徽标有无，图标与标题的起点
+  // 都在同一条竖线上。这正是上一版拿 Button 当行容器时丢掉的东西。
+  it("行项是三格：图标 / 两行文字 / 徽标，列宽写在 grid 上", () => {
+    const rows = byClass(render(sample), "pw-pick-item");
+    const cells = (row: El | undefined): string[] =>
+      (row?.children ?? []).map((kid) =>
+        kid === null || kid === undefined ? "空" : String((kid as El).props["className"]),
+      );
+    // 第三方那行三格齐
+    expect(cells(rows[2])).toEqual(["pw-pick-icon", "pw-pick-text", "pw-pick-badge"]);
+    // 原生那行第三格空着——**列还在**，所以两行的前两格照样对齐
+    expect(cells(rows[0])).toEqual(["pw-pick-icon", "pw-pick-text", "空"]);
+    const { css } = applyWorkbench();
+    expect(css).toContain("grid-template-columns: 16px 1fr auto");
+  });
+
+  it("徽标只给第三方，原生那几种一个都不给", () => {
+    const els = render(sample);
+    const badges = byClass(els, "pw-pick-badge");
+    // 原生六种全是一个来路，标了等于没标
+    expect(badges.map((one) => one.children.join(""))).toEqual(["组件", "静态页"]);
+    // 灰色小胶囊，不再是亮蓝文字——颜色在 CSS 里，这里钉住它不是拿 --pw-accent 画的
+    expect(badges[0]?.props["style"]).toBeUndefined();
+  });
+
+  it("描述单行 ellipsis，完整那句放 title——换行会把下一行标题顶下去", () => {
+    const els = render(sample);
+    const descs = byClass(els, "pw-pick-desc");
+    expect(descs).toHaveLength(4);
+    expect(descs[0]?.props["title"]).toBe("当前会话的对话流");
+    expect(descs[0]?.children.join("")).toBe("当前会话的对话流");
+    // 没有描述就整个 span 不渲染
+    expect(byClass(render([kind({ id: "bare", label: "光杆" })]), "pw-pick-desc")).toEqual([]);
+  });
+
+  it("搜索框在最上面、底部一行提示，两个分组标题各就各位", () => {
+    const els = render(sample);
+    expect(byClass(els, "pw-pick-search")[0]?.type).toBe("input");
+    expect(byClass(els, "pw-pick-search")[0]?.props["placeholder"]).toBe("搜索窗格…");
+    // 拿不到宿主 Input 才贴自己那套皮，判据是**多挂一个类名**——不靠 CSS 特异度去猜宿主
+    // 把 className 落在了哪个节点上，猜错就是把人家输入框的皮扒了
+    expect(String(byClass(els, "pw-pick-search")[0]?.props["className"])).toContain(
+      "pw-pick-search-bare",
+    );
+    expect(byClass(els, "pw-pick-group").map((one) => one.children.join(""))).toEqual([
+      "原生窗格",
+      "第三方窗格",
+    ]);
+    // 那句话搬到了底部一行小字，不再是标题下跟标题同宽的大字副标题
+    const foot = byClass(els, "pw-pick-foot")[0]?.children.join("") ?? "";
+    expect(foot).toContain("↑↓ 选择");
+    expect(foot).toContain("Enter 确认");
+    expect(foot).toContain("Esc 取消");
+  });
+
+  it("过滤之后：分组标题只在组里还有项时出现", () => {
+    // 「轨」两个组各中一条
+    expect(
+      byClass(renderWith(sample, ["轨"]).els, "pw-pick-group").map((one) => one.children.join("")),
+    ).toEqual(["原生窗格", "第三方窗格"]);
+    // 「文件」只中第三方——原生那个标题整个不画，不然是一句领着空气的话
+    const only = renderWith(sample, ["文件"]).els;
+    expect(byClass(only, "pw-pick-group").map((one) => one.children.join(""))).toEqual(["第三方窗格"]);
+    expect(byClass(only, "pw-pick-item")).toHaveLength(1);
+  });
+
+  it("一个窗格都没有 / 一条都没匹配上，各给一句灰字", () => {
+    expect(byClass(render([]), "pw-pick-empty")[0]?.children.join("")).toBe("还没有插件注册窗格");
+    const none = renderWith(sample, ["查无此窗格"]).els;
+    expect(byClass(none, "pw-pick-empty")[0]?.children.join("")).toBe("没有匹配的窗格");
+    expect(byClass(none, "pw-pick-item")).toEqual([]);
+    // 搜不着的时候搜索框跟底部提示还在——不然人连怎么改这个词都看不见
+    expect(byClass(none, "pw-pick-search")).toHaveLength(1);
+    expect(byClass(none, "pw-pick-foot")).toHaveLength(1);
+  });
+
+  // ── 当前项与键盘 ────────────────────────────────────────────────
+  it("当前项同时只有一个；首次打开是第一项，鼠标划过也算", () => {
+    const marked = (els: El[]): boolean[] =>
+      byClass(els, "pw-pick-item").map((one) =>
+        String(one.props["className"]).split(" ").includes("is-current"),
+      );
+    expect(marked(render(sample))).toEqual([true, false, false, false]);
+    expect(marked(renderWith(sample, ["", 2]).els)).toEqual([false, false, true, false]);
+    // 鼠标划到哪儿哪儿就是当前项：键盘与鼠标共用同一个「当前」
+    const hover = renderWith(sample, ["", 0]);
+    const onMouseEnter = byClass(hover.els, "pw-pick-item")[3]?.props["onMouseEnter"] as () => void;
+    onMouseEnter();
+    expect(hover.log.sets).toEqual([[1, 3]]);
+  });
+
+  // 键盘挂在**弹窗根上**，搜索框在它里面——所以在输入框里敲 ↑↓ / Enter 一样生效。
+  it("↑↓ 回绕、Enter 选中当前项", () => {
+    const down = renderWith(sample, ["", 3]);
+    expect(press(down.els, "ArrowDown").prevented).toBe(1); // 不拦的话光标会跳到头/尾
+    expect(down.log.sets).toEqual([[1, 0]]);
+
+    const up = renderWith(sample, ["", 0]);
+    press(up.els, "ArrowUp");
+    expect(up.log.sets).toEqual([[1, 3]]);
+
+    const enter = renderWith(sample, ["", 2]);
+    press(enter.els, "Enter");
+    expect(enter.log.picked).toEqual(["star"]);
+  });
+
+  it("左右键一个都不拦——那是输入框自己的事", () => {
+    const one = renderWith(sample, ["文", 0]);
+    expect(press(one.els, "ArrowLeft")).toEqual({ prevented: 0, stopped: 0 });
+    expect(one.log.sets).toEqual([]);
+    expect(one.log.picked).toEqual([]);
+  });
+
+  // 宿主 `Modal` 自己也听 Esc。我们**不拦**：两条路最后都落到同一个 onClose
+  // （`setPicking(false)`），关两次跟关一次一个样；抢着 stopPropagation 反而会在「宿主
+  // 先收到」的那种实现下把自己这条变成死代码。兜底那条路上没有 Modal，全靠这一条。
+  it("Esc 只叫 onClose，不 preventDefault 也不 stopPropagation", () => {
+    const one = renderWith(sample, ["", 0]);
+    expect(press(one.els, "Escape")).toEqual({ prevented: 0, stopped: 0 });
+    expect(one.log.closed).toBe(1);
+    // 再来一次也只是同一句 setPicking(false)：幂等，所以两边各关一次是安全的
+    press(one.els, "Escape");
+    expect(one.log.closed).toBe(2);
+  });
+
+  it("一条都没匹配上时 Enter 什么都不选", () => {
+    const none = renderWith(sample, ["查无此窗格", 0]);
+    press(none.els, "Enter");
+    expect(none.log.picked).toEqual([]);
   });
 });
 
