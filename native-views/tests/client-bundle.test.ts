@@ -64,9 +64,16 @@ function makeElement(): Record<string, unknown> {
  * @param runTimers true 时让 setTimeout 的回调同步跑掉，用来验延迟渲染的那段
  * @param windowExtra 额外塞进假 window 的字段（覆盖同名默认值），给「要真的点一下
  *   launcher 按钮」的用例用——默认的假 window 没有 matchMedia / open / location.href
+ * @param documentExtra 额外塞进假 document 的字段（覆盖同名默认值），给「要真的有几个
+ *   视图页签按钮可点」的用例用——默认的假 document 查什么都是空
  * @returns 那份注册；bundle 没调 load 就是 null
  */
-function loadBundle(search: string, runTimers = false, windowExtra: Record<string, unknown> = {}): Registration | null {
+function loadBundle(
+  search: string,
+  runTimers = false,
+  windowExtra: Record<string, unknown> = {},
+  documentExtra: Record<string, unknown> = {},
+): Registration | null {
   const code = readFileSync(CLIENT_PATH, "utf8");
   let registered: Registration | null = null;
 
@@ -98,6 +105,7 @@ function loadBundle(search: string, runTimers = false, windowExtra: Record<strin
     body: makeElement(),
     querySelector: () => null,
     querySelectorAll: () => [],
+    ...documentExtra,
   };
 
   // 用 Function 而不是 import：这份文件不是 ESM，浏览器就是当普通脚本吃的，测试得用
@@ -575,5 +583,59 @@ describe("client bundle", () => {
     expect(modalCalls.length).toBe(1);
     // 关键：本地那个 open 状态一次都没被置起来
     expect(setCalls).toEqual([]);
+  });
+
+  // 视图选择是**按会话存的**（ui-conversation 那个 session scope 的 chat store 里一个
+  // view 字段）。启动时选一次只管住当时连上的那个会话——实测从 A3 切到 A1 后轨迹格
+  // 显示的是对话内容，切回 A3 又是轨迹。所以 current 一变就得重选一遍。
+  it("换会话后重新选一遍视图页签", () => {
+    interface FakeTab {
+      className: string;
+      click: () => void;
+    }
+    const clicks: number[] = [];
+    const tab0: FakeTab = {
+      className: "",
+      click: (): void => {
+        clicks.push(0);
+      },
+    };
+    const tab1: FakeTab = {
+      className: "",
+      click: (): void => {
+        clicks.push(1);
+      },
+    };
+    const wired = wiredWindow();
+    const registered = loadBundle("?pane=trajectory", false, wired.extra, {
+      querySelectorAll: (selector: string): FakeTab[] =>
+        selector === 'div[class*="_tabs"] > button' ? [tab0, tab1] : [],
+    });
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({
+      ids: ["s1"],
+      byId: { s1: { blank: false } },
+      current: "s1",
+      phase: "ready",
+    });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    // 启动那一次：轨迹格点 1 号页签
+    expect(clicks).toEqual([1]);
+    tab1.className = "uV2eYG_tabActive"; // 宿主把它标成选中态
+
+    // 列表动了但当前会话没换——不该再点
+    spy.notify();
+    expect(clicks).toEqual([1]);
+
+    // 换到一个没选过轨迹的会话：宿主把视图回落成对话，这一格得把页签再点回来
+    spy.snapshot.value = {
+      ids: ["s1", "s2"],
+      byId: { s1: { blank: false }, s2: { blank: false } },
+      current: "s2",
+      phase: "ready",
+    };
+    tab1.className = "";
+    spy.notify();
+    expect(clicks).toEqual([1, 1]);
   });
 });

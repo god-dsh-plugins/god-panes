@@ -425,9 +425,21 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
      *
      * 选中一次即收手，之后用户手点页签不会被抢回去。
      *
+     * **换会话时要传 `holdMs`。** 视图选择是**按会话存的**（住在 ui-conversation 那个
+     * session scope 的 chat store 里，一个 `view` 字段），换到一个没选过轨迹的会话就
+     * 回落成对话——实测从 A3 切到 A1 后，轨迹格显示的是对话内容。而换会话那一刻
+     * 「点一次就收手」不管用：会话列表的 current 是先变的，DOM 还是旧会话那份、目标
+     * 页签此刻**正是选中态**，`tick` 一看「已经选中了」就收手，等新会话渲染出来回落成
+     * 对话时已经没人在盯了。所以这条路要盯住一段窗口，期间每次 DOM 动都重新判一次。
+     *
+     * 代价说明白：这个窗口里用户手点别的页签会被抢回去。所以窗口只给两秒——够新会话
+     * 渲染完，短到人来不及在切完会话的同一瞬间又去点页签。
+     *
      * @param {number} index 页签序号（0 = 对话、1 = 轨迹，按 view 的 order 排）
+     * @param {number} [holdMs] 盯多久（毫秒）。不给 = 老行为：选中一次就收手
      */
-    function selectViewByIndex(index) {
+    function selectViewByIndex(index, holdMs) {
+      const hold = typeof holdMs === "number" ? holdMs : 0;
       const tick = () => {
         const tabs = [...document.querySelectorAll(S["视图页签"])];
         const target = tabs[index];
@@ -435,11 +447,53 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
         if (!target.className.includes("tabActive")) target.click();
         return true;
       };
-      if (tick()) return;
+      if (hold === 0 && tick()) return;
       const observer = new MutationObserver(() => {
-        if (tick()) observer.disconnect();
+        const hit = tick();
+        if (hold === 0 && hit) observer.disconnect();
       });
-      observer.observe(document.body, { subtree: true, childList: true });
+      // 盯窗口那条要连 class 变动一起收：换会话时页签按钮本身不增不减，变的只是
+      // 谁挂着 tabActive——只盯 childList 的话那次回落根本不会通知到这里
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: hold > 0,
+        attributeFilter: ["class"],
+      });
+      if (hold === 0) return;
+      tick();
+      window.setTimeout(() => observer.disconnect(), hold);
+    }
+
+    /** 换会话后重选视图的盯守窗口。够新会话渲染完，短到不至于跟用户手点页签打架 */
+    const VIEW_RESELECT_HOLD_MS = 2000;
+
+    /**
+     * 让「视图类」窗格（对话 / 轨迹）在**每次当前会话变了之后**重新选一遍自己的页签。
+     *
+     * 起因是一条实测 bug：从 A3 切到 A1 后轨迹格显示的是对话内容，切回 A3 又好了。
+     * 根子在视图选择是按会话存的——`installPaneMode` 里那一次 `selectViewByIndex`
+     * 只管住了启动时连上的那个会话，换到一个没选过轨迹的会话就回落成对话。
+     *
+     * 会话怎么换的不重要：本格自己 `installSkipHero` 开的、跟随 `storage` 事件切的、
+     * 还是用户在 `full` 格里点的，最后都落到 `sessions.list` 的 `current` 上，盯它一个
+     * 就够。订阅走 `ctx.effect`，热重载时跟着摘。
+     *
+     * @param {any} ctx 客户端根上下文
+     * @param {number} index 页签序号（0 = 对话、1 = 轨迹）
+     */
+    function installViewFollow(ctx, index) {
+      let last = ctx.sessions.list.getSnapshot().current;
+      const check = () => {
+        const current = ctx.sessions.list.getSnapshot().current;
+        if (current === last) return;
+        last = current;
+        selectViewByIndex(index, VIEW_RESELECT_HOLD_MS);
+      };
+      ctx.effect(
+        () => ctx.sessions.list.subscribe(check),
+        "god-pane-native-views: 换会话后重选视图",
+      );
     }
 
     /**
@@ -1328,7 +1382,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         // 会话列表格是「跟随会话」的权威信号源：用户在这格点会话，cwd 报给外壳转播
         reportCurrentSession(ctx);
       }
-      if (mode.viewIndex !== undefined) selectViewByIndex(mode.viewIndex);
+      if (mode.viewIndex !== undefined) {
+        selectViewByIndex(mode.viewIndex);
+        // 视图选择按会话存，换会话会回落成对话——每次 current 变了都得重选一遍
+        installViewFollow(ctx, mode.viewIndex);
+      }
     }
 
     // 客户端 cordis 对未声明的服务是**抛错**、不是给 undefined，所以要碰的服务必须列全
