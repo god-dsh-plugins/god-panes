@@ -549,6 +549,63 @@ describe("client bundle", () => {
     expect((report?.children?.length ?? 0) > 0).toBe(true);
   });
 
+  // 实测的假警报：自检那一格里「侧栏那道缝」永远报「不在」。那一格是个不宽的 iframe，
+  // 宿主按视口宽度**自动**把侧栏收成轨，而收起时它压根不渲染那条拖拽把手。更糟的是反过来
+  // ——早先那条只标了个笼统的「状态相关、不在也别算断」，于是宿主真把它删了也永远红不
+  // 起来，探针等于没装。现在按状态问一句：侧栏展开着才验它。
+  it("侧栏收起时「那道缝」判不适用；展开却找不到才算断", () => {
+    /** 造一份假 DOM：AppFrame 在场，按参数决定侧栏收没收起、把手在不在 */
+    const probe = (collapsed: boolean, handles: number): Record<string, unknown> => {
+      const frame = {
+        hasAttribute: (name: string): boolean => name === "data-sidebar-collapsed" && collapsed,
+      };
+      const body = makeElement();
+      return {
+        body,
+        querySelector: (selector: string): unknown =>
+          selector === 'div[class*="_frame"]' ? frame : null,
+        querySelectorAll: (selector: string): unknown[] => {
+          if (selector === 'div[class*="_frame"]') return [frame];
+          if (selector === '[data-side="sidebar"]') return Array.from({ length: handles }, () => ({}));
+          if (selector === 'div[class*="_tabs"] > button') return [{ className: "", click: (): void => {} }];
+          return [];
+        },
+      };
+    };
+    /** 跑一遍自检，把报告里那一行的状态文字掏出来 */
+    const stateOf = (documentExtra: Record<string, unknown>, key: string): string => {
+      const registered = loadBundle("?pane=contract", true, {}, documentExtra);
+      const exports = registered?.factory(fakeHostRequire) ?? {};
+      (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+      const body = documentExtra["body"] as { children: { className?: string; children?: unknown[] }[] };
+      const report = body.children.find((el) => el.className === "panes-contract");
+      // 报告是「标题 / 说明 / 工具条 / 小标题 + 表格 …」平铺的，表格里每行四个格子
+      const rows: { className?: string; textContent?: string }[][] = [];
+      for (const node of (report?.children ?? []) as { children?: unknown[] }[]) {
+        for (const tr of (node.children ?? []) as { children?: unknown[] }[]) {
+          const cells = (tr.children ?? []) as { className?: string; textContent?: string }[];
+          if (cells.length === 4) rows.push(cells);
+        }
+      }
+      const row = rows.find((cells) => cells[1]?.textContent === key);
+      if (row === undefined) throw new Error(`报告里没有「${key}」那一行`);
+      return `${row[0]?.textContent ?? ""}|${row[0]?.className ?? ""}`;
+    };
+
+    // 侧栏收起：把手本就不在，判「不适用」、灰、不算断
+    expect(stateOf(probe(true, 0), "侧栏那道缝")).toBe("不适用|c-state skip");
+    // 同一状态下「侧栏折叠标记」正好是镜像——它此刻才是该验的那条
+    expect(stateOf(probe(true, 0), "侧栏折叠标记")).toBe("断了|c-state bad");
+    // 侧栏展开却找不到把手：这才是真断了
+    expect(stateOf(probe(false, 0), "侧栏那道缝")).toBe("断了|c-state bad");
+    // 展开且在场
+    expect(stateOf(probe(false, 1), "侧栏那道缝")).toBe("在|c-state ok");
+
+    // 中列锚点没有 applies：窗格模式收列用的是 display: none，被收掉的元素照样在
+    // querySelectorAll 里，所以它没有「此刻不适用」这种状态，找不到就是真断了
+    expect(stateOf(probe(true, 0), "中列锚点")).toBe("断了|c-state bad");
+  });
+
   it("一个有内容的会话都没有时 8 秒兜底照画，不让人对着空白等下去", () => {
     const body = makeElement();
     // runTimers：把兜底定时器同步跑掉，模拟「等了 8 秒页签还是没出现」

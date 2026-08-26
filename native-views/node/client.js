@@ -114,7 +114,10 @@ window.__ModuleLoader__.load({
      * 最容易被当成自己记错了。所以有了 `contract` 那个自检窗格：升级完开一格，
      * 这里每一条当场在真实 DOM 上跑一遍，断哪条写哪条。
      *
-     * @type {{key: string, selector: string, purpose: string, stateful?: boolean}[]}
+     * `applies` 指向 `DOM_APPLIES` 里的一条判据：**有些形状只在某种界面状态下才在场**，
+     * 那时候「找不到」不是断了，是这条此刻不适用。见那张表。
+     *
+     * @type {{key: string, selector: string, purpose: string, applies?: string}[]}
      */
     const DOM_CONTRACT = [
       { key: "AppFrame", selector: 'div[class*="_frame"]', purpose: "三列 grid 的容器，裁剪从覆盖它的 grid-template 开始" },
@@ -124,15 +127,18 @@ window.__ModuleLoader__.load({
       { key: "会话页头", selector: 'div[class*="_centerCol"] header[class*="_header"]', purpose: "内容格要收掉它（格子自己的标题栏已经写了类型）。注意是 header 标签不是 div" },
       { key: "视图页签", selector: 'div[class*="_tabs"] > button', purpose: "选对话 / 轨迹全靠点它——**断了是静默失效**，轨迹格会显示对话内容" },
       { key: "列宽拖拽把手", selector: "div[data-side]", purpose: "窗格里要夺掉它的交互，格子宽度归外壳的分割线管" },
-      { key: "侧栏那道缝", selector: '[data-side="sidebar"]', purpose: "工作台把自己那套分割线视觉画在它身上（宿主只给了一条 8px 的透明热区，没有任何视觉）。吃的是宿主一条未公开的 data 属性，得有探针。侧栏收起成轨时它整个不渲染", stateful: true },
+      { key: "侧栏那道缝", selector: '[data-side="sidebar"]', purpose: "工作台把自己那套分割线视觉画在它身上（宿主只给了一条 8px 的透明热区，没有任何视觉）。吃的是宿主一条未公开的 data 属性，得有探针。侧栏一收起宿主就整个不渲染它，所以只在展开时才验", applies: "sidebarOpen" },
       { key: "侧栏底部按钮排", selector: 'div[class*="_footerActions"]', purpose: "模式切换钮塞在这儿，且要把它从 row 覆盖成 column" },
-      { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏收起成轨时模式切换钮要跟着收成纯图标，判据只能是这个类", stateful: true },
+      { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏收起成轨时模式切换钮要跟着收成纯图标，判据只能是这个类", applies: "sidebarClosed" },
       { key: "编辑器座", selector: "[data-composer-seat]", purpose: "内容格收掉它；输入框格把它拉伸成满格" },
       { key: "编辑器卡片", selector: "[data-composer-card]", purpose: "圆角 / 描边 / 投影都挂在它身上，贴边形态要压平这几样" },
       { key: "对话滚动容器", selector: "[data-conversation-scroll]", purpose: "输入框格靠它区分「视图区」与「编辑器座」两个孩子" },
       { key: "文本滚动区", selector: "[data-input-scroll]", purpose: "出厂 336px 天花板挂在它身上，顶满要解除" },
       { key: "文本高亮层", selector: "[data-input-backdrop]", purpose: "认出三层叠那一层容器，给它 flex 让内容长得起来" },
       { key: "视图区插槽", selector: "[data-slot]", purpose: "输入框格收掉的就是它。display: contents，自身 rect 恒为 0" },
+      // **这条不给 applies**：AppFrame 无条件渲染 conversation 那个 renderSlot，而窗格
+      // 模式收列用的是 display: none——被收掉的元素照样在 querySelectorAll 里。所以它没有
+      // 「此刻不适用」的状态，找不到就是真断了
       { key: "中列锚点", selector: '[data-slot="conversation"]', purpose: "工作台的画布住 shell.overlay，靠量它**的父节点**（就是中列）来跟随三列求解。它自己 display: contents、rect 恒为 0，量它等于量了个寂寞" },
     ];
 
@@ -161,6 +167,40 @@ window.__ModuleLoader__.load({
      * 宿主改了某个类名时，只有这一处要跟着动。
      */
     const S = Object.fromEntries(DOM_CONTRACT.map((item) => [item.key, item.selector]));
+
+    /**
+     * 侧栏此刻是展开还是收起。判据是 AppFrame 往 `.frame` 上挂的
+     * `data-sidebar-collapsed`——收起时才有这个属性。
+     *
+     * 注意「收起」不只是人点的：视口窄于 `SIDEBAR_AUTO_COLLAPSE` 时宿主会**自动**收，
+     * 而工作台里的每一格都是个不宽的 iframe，自检那一格默认就是收起态。
+     *
+     * @returns {"open" | "closed" | "unknown"} 认不出 AppFrame 时是 unknown
+     */
+    function sidebarState() {
+      const frame = document.querySelector(S["AppFrame"]);
+      if (frame === null || frame === undefined) return "unknown";
+      return frame.hasAttribute?.("data-sidebar-collapsed") === true ? "closed" : "open";
+    }
+
+    /**
+     * 「这一条此刻适不适用」的判据表，`DOM_CONTRACT` 的 `applies` 指向它。
+     *
+     * > **这张表是一次假警报换来的。** 侧栏那道缝那条早先只标了个 `stateful`（笼统的
+     * > 「不在也别算断」），于是自检格里它永远显示「不在」——那一格是个窄 iframe、侧栏
+     * > 自动收起、宿主根本不渲染那条把手。更糟的是反过来：**宿主真把它删了，这条也永远
+     * > 红不起来**，探针等于没装。
+     * >
+     * > 改成按状态问一句：**侧栏展开着才验它，收起时判「不适用」**（灰、不计入红条）。
+     * > 「侧栏折叠标记」那条正好是镜像，判据反过来。一个自检工具，宁可少报也不能瞎报——
+     * > 报错了几次，人就不看它了。
+     *
+     * @type {Record<string, () => boolean>}
+     */
+    const DOM_APPLIES = {
+      sidebarOpen: () => sidebarState() === "open",
+      sidebarClosed: () => sidebarState() === "closed",
+    };
 
     /** 三列各自的选择器。AppFrame 那三列没有 data 属性，只能认 CSS module 的语义类名 */
     const COLUMN_SELECTOR = {
@@ -1202,8 +1242,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       });
       const dom = DOM_CONTRACT.map((item) => {
         const count = document.querySelectorAll(item.selector).length;
+        // 带 applies 的先问一句「此刻适不适用」：侧栏收起时宿主根本不渲染那条拖拽把手，
+        // 报红是自己造的误报（见 DOM_APPLIES 那段）
+        const applies = item.applies === undefined || DOM_APPLIES[item.applies]?.() === true;
         return { key: item.key, selector: item.selector, purpose: item.purpose, count,
-                 ok: count > 0, stateful: item.stateful === true };
+                 ok: count > 0, applies };
       });
 
       // 每个变量各在各的落脚点上量——CSS 变量只往下继承，站在定义处的祖先上读不到
@@ -1273,7 +1316,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 .panes-contract td.c-why { color: #8a8a8a; font-size: 11.5px; }
 .panes-contract .ok { color: #4ec97a; }
 .panes-contract .bad { color: #e06c75; }
-.panes-contract .skip { color: #d9a441; }
+/* 「不适用」是灰的、不是黄的：黄会被当成「有点问题」，而这条此刻根本没在验什么 */
+.panes-contract .skip { color: #7f7f7f; }
 .panes-contract .bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .panes-contract button {
   padding: 4px 12px; cursor: pointer; border-radius: 5px; font: inherit; font-size: 12px;
@@ -1310,7 +1354,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       const draw = () => {
         const result = runContractCheck(ctx);
         const broken = [
-          ...result.dom.filter((r) => !r.ok && !r.stateful),
+          // 此刻不适用的不算断——不是「宽容」，是这条现在根本没在验什么
+          ...result.dom.filter((r) => !r.ok && r.applies),
           ...result.vars.filter((r) => !r.ok),
           ...result.api.filter((r) => !r.ok),
         ].length;
@@ -1322,7 +1367,9 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         const note = document.createElement("p");
         note.textContent =
           "这一格吃了宿主界面哪些形状，就在这里逐条验一遍。升级 DSH 之后开一格看看——" +
-          "红的那几条说明宿主改了对应的东西，去 client.js 的 DOM_CONTRACT 改选择器。";
+          "红的那几条说明宿主改了对应的东西，去 client.js 的 DOM_CONTRACT 改选择器。" +
+          "灰的「不适用」是当前界面状态下本就不在场（比如侧栏收起时那条拖拽把手），不算问题；" +
+          "把侧栏展开再点一次「重新检查」，那几条才真的验得到。";
 
         const bar = document.createElement("div");
         bar.className = "bar";
@@ -1346,11 +1393,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           ...section(
             "DOM 形状",
             result.dom.map((row) => ({
-              state: row.ok ? "在" : row.stateful ? "不在" : "断了",
-              tone: row.ok ? "ok" : row.stateful ? "skip" : "bad",
+              state: row.ok ? "在" : row.applies ? "断了" : "不适用",
+              tone: row.ok ? "ok" : row.applies ? "bad" : "skip",
               key: row.key,
               detail: `${row.selector}  ×${row.count}`,
-              why: row.stateful && !row.ok ? `${row.purpose}（状态相关，当前状态下本就没有）` : row.purpose,
+              why: row.ok || row.applies ? row.purpose : `${row.purpose}（当前界面状态下本就不在场，这条没在验什么）`,
             })),
           ),
           ...section(
