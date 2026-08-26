@@ -62,7 +62,7 @@ window.__ModuleLoader__.load({
             scoped.paneViews.register({
               id: "star",
               label: "星轨",
-              icon: "🪐",
+              icon: { host: "IconSparkle16" },
               description: "当前仓的探索轨迹",
               group: "third",
               component: StarPane,
@@ -101,13 +101,35 @@ client 半各自是一个 fiber，谁先谁后不定，工作台挂载那一刻�
 |---|---|---|
 | `id` | 是 | 唯一标识。**跟静态页形态共用一个命名空间**，取值范围也一样：只允许小写字母、数字、连字符，且以字母数字开头 |
 | `label` | 是 | 菜单与标签栏上的名字 |
-| `icon` | 是 | 标签栏上的小图标（emoji） |
+| `icon` | 是 | 标签栏上的小图标。**三种写法**，见下节 |
 | `component` | 是 | 你的 React 组件（函数）。props 见下 |
 | `description` | 否 | 一句描述，「＋ 打开其他服务」弹窗里显示在名称下的一行小字 |
 | `group` | 否 | 弹窗分组：`"native"` / `"third"`。**不写缺省 `"third"`**，第三方无需显式标 |
 
 **没有 `src`。** 给了当场抛错——那多半是把两种形态的描述符写混了，静默收下会让人以为
 「我明明写了 src 怎么没用上」。
+
+### `icon`：这条路多一档，能直接给元素
+
+```js
+icon: { host: "IconAgentPresetOutline16" }   // 宿主图标集，推荐
+icon: <MyGlyph />                            // React 元素，或者一个组件
+icon: "🪐"                                   // 仍然收
+```
+
+| 写法 | 画成 |
+|---|---|
+| `{ host: "<导出名>" }` | 宿主图标集里那枚线框 SVG。那批 `Icon*` 由 `@deepseek-ai/dsh-client-ui-primitives` 再导出，全是 `fill="currentColor"`，明暗主题与选中深浅全跟着文字走 |
+| React 元素 / 组件 | 原样渲染；是组件的话外壳当场实例化并把 `size` 递进去 |
+| 普通字符串 | 一段文本。**保留是为了老描述符零改动照样能用**，不是过渡期 |
+
+> **第二档是这条路独有的。** 静态页形态那份描述符要经 `/panes/kinds` 走一趟 HTTP，
+> `JSON.stringify` 过不去函数与元素，所以那边只有第一、第三档（见 `custom-pane.md`）。
+> 组件形态从注册到渲染全程在同一个浏览器 runtime 里，没有序列化这道坎——**这也是它跟静态
+> 页形态在能力上真正的差别之一**，不是随手加的糖。
+
+`{ host }` 的名字认不出来时外壳**回退成问号图标并 `console.warn` 一次**：那一格不会空着，
+控制台里会有一行。名字对不对**登记处不管**——它拿不到 `primitives`，认名字是外壳的事。
 
 **收到的东西一律当 `unknown` 逐字段校验，错了当场抛人话。** 消费方跟本包之间只有服务名
 相遇、没有 npm 依赖，那份描述符类型是手抄的——手抄就会漂移，而静态类型在跨包这条缝上

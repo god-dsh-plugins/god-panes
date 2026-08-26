@@ -61,7 +61,7 @@ DSH 自己那几种窗格（对话 / 轨迹 / 输入框 / 工具详情 / 完整�
 | 公共面 | 内容 |
 |---|---|
 | **服务名与动作** | 服务名 `panes`，动作 `register(descriptor) => 注销函数`；文件类读根另有两个动作 `admitRoot` / `isKnownRoot`（见「多根白名单」节） |
-| **描述符字段** | `id` / `label` / `icon` / `src` 必填，`slot` / `description` / `group` 可选 |
+| **描述符字段** | `id` / `label` / `icon` / `src` 必填，`slot` / `description` / `group` 可选；`icon` 收 `{ host: "宿主图标名" }` 或普通字符串（emoji） |
 | **上报协议** | `postMessage({ type: "panes:session-title", title })`（标题栏）；`panes:current-session`（会话列表格报当前会话）；`panes:set-workspace`（外壳转发当前工作区，**收**这一条的是文件类窗格）；`panes:hello`（外壳登记完这一格，**收**方按需重报，见下表） |
 | **共用样式表地址** | `/panes/theme.css` |
 
@@ -95,7 +95,7 @@ export function apply(ctx) {
   ctx.inject(["panes"], (scoped) => {
     scoped.effect(
       () => scoped.panes.register({
-        id: "notes", label: "笔记", icon: "📝", src: "/pane-notes",
+        id: "notes", label: "笔记", icon: { host: "IconListPenOutline16" }, src: "/pane-notes",
       }),
       "notes: 注册窗格",
     );
@@ -118,11 +118,33 @@ panes 没装的话整个插件会静默 PENDING，连自己那些路由都不注
 |---|---|---|
 | `id` | 是 | 唯一标识，进布局树也进 URL。只允许小写字母、数字、连字符 |
 | `label` | 是 | 菜单与标签栏上的名字 |
-| `icon` | 是 | 标签栏上的小图标（emoji） |
+| `icon` | 是 | 标签栏上的小图标。两种写法，见下节 |
 | `src` | 是 | 页面地址，**必须是本实例上的绝对路径** |
 | `slot` | 否 | **v2 之后没有用户了，别填**。它当年的唯一取值 `"side"` 是给 v1 外壳的左栏用的——v2 的左栏就是 DSH 原生侧栏本体，没有可占的固定位置。校验还在（给了不认识的取值照样抛错），字段留着不删是为了老插件零改动 |
 | `description` | 否 | 一句描述，「＋ 打开其他服务」大弹窗里显示在名称下的一行小字；不给则不显示 |
 | `group` | 否 | 「＋」弹窗分组：`"native"`（DSH 界面裁出的原生窗格）/ `"third"`（第三方自制窗格）。**不写缺省 `"third"`**，第三方无需显式标；`"native"` 只留给 DSH 界面裁出来的那几种 |
+
+### `icon`：宿主图标集，或者一个字符串
+
+```js
+icon: { host: "IconSparkle16" }   // 推荐
+icon: "🪐"                        // 仍然收
+```
+
+- **`{ host: "<导出名>" }`** —— 宿主图标集里的一枚。那批 `Icon*` 由
+  `@deepseek-ai/dsh-client-ui-primitives` 再导出（原始定义在它的 `icons/`），全是
+  `fill="currentColor"` 的线框 SVG。**推荐这种**：跟整个界面一个气质，明暗主题、选中/未选
+  中的深浅全跟着文字走，你一个色值都不用管
+- **普通字符串** —— emoji 或单字，外壳渲染成文本。**保留是为了老描述符零改动照样能用**，
+  不是「过渡期」，没有废弃计划
+
+名字认不出来（打错了、宿主那版没有这一枚）时外壳**回退成问号图标并 `console.warn` 一次**
+——那一格不会空着，但控制台里会有一行。
+
+> **这条路给不了 React 元素。** 描述符要经 `/panes/kinds` 走一趟 HTTP，
+> `JSON.stringify` 会把函数整个丢掉、把元素打成一坨没法渲染的对象。所以静态页形态这一侧
+> **函数与元素一律当场拒收**——静默收下的表现是「我明明给了图标，标签上却是个问号」，
+> 查起来毫无线索。真要给元素，走组件形态（`paneViews.register`，见 `pane-views.md`）。
 
 **收到的东西一律当 `unknown` 校验。** 消费方跟本包之间只有服务名相遇、没有 npm 依赖，
 那份描述符类型是手抄的——手抄就会漂移，而静态类型在跨包这条缝上拦不住任何东西。所以
