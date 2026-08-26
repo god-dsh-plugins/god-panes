@@ -98,6 +98,7 @@ interface WorkbenchInternals {
     get: (tabId: string) => string;
     drop: (tabId: string) => void;
   };
+  paneSrc: (src: string, instanceKey: string) => string;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
   pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
   PaneContent: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> };
@@ -973,6 +974,7 @@ describe("格子标题栏：两条来源汇到同一块板", () => {
       kindId: "star",
       active: true,
       workspace: { sessionId: "s1", cwd: "D:\\work", title: "甲" },
+      instanceKey: "",
       onWindow: (): void => {},
       onTitle: board.sink("t1"),
     });
@@ -990,6 +992,22 @@ describe("格子标题栏：两条来源汇到同一块板", () => {
     // 组件报一句，标题栏那块板当场就有
     (element.props["onTitle"] as (text: string) => void)("架构图 · 主循环");
     expect(board.get("t1")).toBe("架构图 · 主循环");
+  });
+});
+
+describe("实例指纹拼进 iframe 地址", () => {
+  // DSH 主页一个缓存头都不带。实例一重启，启动图里那批模块 rev 全换一遍，而 iframe 的
+  // 地址一个字没变——浏览器给的是缓存里那张过期的模块清单，那一格永远停在 "Loading
+  // plugins…"。指纹变了地址就变，绕开缓存；没重启则地址稳定、bundle 照旧走缓存。
+  it("原生视图格与静态页形态一视同仁，问号有没有都拼得对", () => {
+    const { paneSrc } = loadInternals();
+    expect(paneSrc("/?pane=chat", "17564")).toBe("/?pane=chat&v=17564");
+    expect(paneSrc("/pane-files", "17564")).toBe("/pane-files?v=17564");
+  });
+
+  it("指纹没拿到就原样用，不拼一个空的 v=", () => {
+    const { paneSrc } = loadInternals();
+    expect(paneSrc("/pane-files", "")).toBe("/pane-files");
   });
 });
 

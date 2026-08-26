@@ -1614,6 +1614,23 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
+     * 拼一格 iframe 的地址：窗格自己的 `src` 加上实例指纹。
+     *
+     * 指纹这一道见 `docs/base/pane-shell.md`「实例指纹」——DSH 主页一个缓存头都不带，
+     * 实例重启后 iframe 地址一个字没变，浏览器给的却是缓存里那张过期的模块清单，那一格
+     * 就永远停在 "Loading plugins…"。原生视图格与静态页形态一视同仁：两者都是这个实例
+     * 发的，重启后同样该绕开缓存。
+     *
+     * @param {string} src 窗格的地址
+     * @param {string} instanceKey 实例指纹（空串表示没拿到，那就不拼）
+     * @returns {string} 最终的 iframe 地址
+     */
+    function paneSrc(src, instanceKey) {
+      if (instanceKey === "") return src;
+      return `${src}${src.includes("?") ? "&" : "?"}v=${instanceKey}`;
+    }
+
+    /**
      * 一格里的 iframe。
      *
      * **`src` 只在挂载那一次落**（`queueFrameLoad` 排队落的），之后这个组件再怎么重渲染
@@ -1644,10 +1661,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
      * 一格的内容。三类各走各的：组件形态直接渲染、有 src 的套 iframe、都没有的画占位。
      *
      * @param {{ entry: object | null, kindId: string, active: boolean,
-     *           workspace: object | null, onWindow: (win: any) => void,
-     *           onTitle: (text: unknown) => void }} props
+     *           workspace: object | null, instanceKey: string,
+     *           onWindow: (win: any) => void, onTitle: (text: unknown) => void }} props
      */
-    function PaneContent({ entry, kindId, active, workspace, onWindow, onTitle }) {
+    function PaneContent({ entry, kindId, active, workspace, instanceKey, onWindow, onTitle }) {
       if (entry === null) {
         // 提供它的插件不在了。**不能悄悄回落成别的窗格**——那会让人保存好的布局无声
         // 变样、还以为是自己记错了。格子留在原地，插件回来刷新一下就复原
@@ -1674,7 +1691,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           }),
         );
       }
-      return h(PaneFrame, { src: entry.src, title: entry.label, onWindow });
+      return h(PaneFrame, {
+        src: paneSrc(entry.src, typeof instanceKey === "string" ? instanceKey : ""),
+        title: entry.label,
+        onWindow,
+      });
     }
 
     /**
@@ -1698,8 +1719,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                     key: kind.id,
                     type: "button",
                     className: "pw-pick-item",
-                    variant: "ghost",
                     onClick: () => onPick(kind.id),
+                    // `variant` 是 Button 自己的 prop；降级成裸 <button> 时不能带上——
+                    // React 会把认不出的 prop 原样写成 DOM 属性并在控制台念叨
+                    ...(primitives.Button === undefined ? {} : { variant: "ghost" }),
                   },
                   h("span", { className: "pw-pick-icon" }, kind.icon),
                   h(
@@ -2211,6 +2234,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                   kindId: spot.tab.kind,
                   active: spot.active,
                   workspace,
+                  instanceKey,
                   // 同一个 tabId 恒是同一个函数——组件把它写进 useEffect 的依赖表是
                   // 天经地义的，每渲染换一个新函数会让人家反复重跑副作用
                   onTitle: board.sink(tabId),
@@ -2440,6 +2464,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       createViewHub,
       createTitleBoard,
       computeLayout,
+      paneSrc,
       orderTabs,
       pickWorkspace,
       hintStyle,
