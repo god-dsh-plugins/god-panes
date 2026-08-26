@@ -99,6 +99,7 @@ interface WorkbenchInternals {
     drop: (tabId: string) => void;
   };
   paneSrc: (src: string, instanceKey: string) => string;
+  readLayout: (layoutApi: unknown) => { seed: number; tree: Record<string, unknown> } | null;
   orderTabs: (previous: string[], liveIds: string[]) => string[];
   pickWorkspace: (snapshot: unknown) => { sessionId: string; cwd: string; title: string } | null;
   PaneContent: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> };
@@ -214,9 +215,12 @@ function loadBundle(
  *
  * @returns exports 与工作台那几段纯逻辑
  */
-function loadInternals(hostRequire: (name: string) => unknown = fakeHostRequire): WorkbenchInternals {
+function loadInternals(
+  hostRequire: (name: string) => unknown = fakeHostRequire,
+  windowExtra: Record<string, unknown> = {},
+): WorkbenchInternals {
   const windowOut: Record<string, unknown>[] = [];
-  const registered = loadBundle("", false, {}, {}, [], windowOut);
+  const registered = loadBundle("", false, windowExtra, {}, [], windowOut);
   registered?.factory(hostRequire);
   const internals = windowOut[0]?.["__godPanesWorkbench"] as WorkbenchInternals | undefined;
   if (internals === undefined) throw new Error("bundle 没挂出 window.__godPanesWorkbench");
@@ -1059,6 +1063,129 @@ describe("实例指纹拼进 iframe 地址", () => {
   it("指纹没拿到就原样用，不拼一个空的 v=", () => {
     const { paneSrc } = loadInternals();
     expect(paneSrc("/pane-files", "")).toBe("/pane-files");
+  });
+});
+
+describe("布局存档加载", () => {
+  /**
+   * 加载一次存档。
+   *
+   * `layoutApi` 用一只**记事的替身**而不是真模块：这里要验的是「加载分支有没有把树交给
+   * normalizeLoaded 收拾一遍」这条接线，而 normalizeLoaded 自己的行为（空叶子的幽灵
+   * active 收成 null）归 `panes/tests/layout.test.ts` 管——两边各测各的那一段，
+   * 别在这儿把对面的断言再抄一遍。
+   *
+   * @param raw localStorage 里躺着的那个串（null = 没存过）
+   * @returns 加载结果与 normalizeLoaded 收到过的树
+   */
+  const load = (
+    raw: string | null,
+  ): {
+    saved: ReturnType<WorkbenchInternals["readLayout"]>;
+    normalized: unknown[];
+  } => {
+    const normalized: unknown[] = [];
+    const { readLayout } = loadInternals(fakeHostRequire, {
+      localStorage: { getItem: (): string | null => raw },
+    });
+    const saved = readLayout({
+      normalizeLoaded: (node: unknown) => {
+        normalized.push(node);
+        return node;
+      },
+    });
+    return { saved, normalized };
+  };
+
+  // 实测的白屏就是从这份存档刷新出来的。**空树是一个正当的状态、不是坏数据**：用户把
+  // 标签全关光了，读回来该是一棵空树、外壳照着画空态；当成坏数据丢掉就成了「关光 =
+  // 重置成默认布局」，用户明明是想清空。
+  it("存档是空树 → 原样读回来（外壳照着走空态），不当坏数据丢掉", () => {
+    const { saved } = load(
+      JSON.stringify({ seed: 3, tree: { id: "n2", type: "leaf", tabs: [], active: "n1" } }),
+    );
+    expect(saved).not.toBeNull();
+    expect(saved?.seed).toBe(3);
+    expect(saved?.tree["tabs"]).toEqual([]);
+  });
+
+  // 只修产出侧不管存量，老档案里那个指向幽灵标签的 active 会一路传到将来每一次拖拽与存档
+  it("读回来的树交给 normalizeLoaded 收拾一遍，且交出去的就是最终那棵", () => {
+    const { saved, normalized } = load(
+      JSON.stringify({ tree: { id: "n2", type: "leaf", tabs: [], active: "n1" } }),
+    );
+    expect(normalized.length).toBe(1);
+    expect(normalized[0]).toBe(saved?.tree);
+  });
+
+  it("布局模块没有 normalizeLoaded 也不炸——版本错配时树原样交出去", () => {
+    const { readLayout } = loadInternals(fakeHostRequire, {
+      localStorage: {
+        getItem: (): string =>
+          JSON.stringify({ tree: { id: "n2", type: "leaf", tabs: [], active: null } }),
+      },
+    });
+    expect(() => readLayout({})).not.toThrow();
+    expect(readLayout({})?.tree["id"]).toBe("n2");
+  });
+
+  it("没存过 → null（外壳去建默认布局）", () => {
+    expect(load(null).saved).toBeNull();
+  });
+
+  it.each([
+    ["坏 JSON", "{ 这不是 JSON"],
+    ["不是对象", JSON.stringify(42)],
+    ["没有 tree", JSON.stringify({ seed: 3 })],
+    ["tree 不是对象", JSON.stringify({ tree: "leaf" })],
+    ["tree 的 type 认不出", JSON.stringify({ tree: { id: "n1", type: "什么玩意" } })],
+  ])("%s → 整份丢掉重开默认布局，比猜用户原本想要什么诚实", (_name, raw) => {
+    expect(load(raw).saved).toBeNull();
+  });
+
+  it("seed 缺席时回落成 1，不让发号器炸在一个 undefined 上", () => {
+    const { saved } = load(
+      JSON.stringify({ tree: { id: "n2", type: "leaf", tabs: [], active: null } }),
+    );
+    expect(saved?.seed).toBe(1);
+  });
+});
+
+describe("窗格不在了：画占位，不是白格", () => {
+  // 布局存档里躺的只是一个 kind id。提供它的插件下线之后（没装、没起来、刚被卸掉）那个
+  // id 两份清单里都查不到——**不能悄悄回落成第一种**，那会让人保存好的布局无声变样、
+  // 还以为是自己记错了。
+  it("kind 两份清单里都没有 → 一句说明白的占位，插件回来刷新就复原", () => {
+    const { PaneContent } = loadInternals(recordingHostRequire);
+    const rendered = PaneContent({
+      entry: null, // kindOf 查不到就是 null
+      kindId: "star",
+      active: true,
+      workspace: null,
+      instanceKey: "",
+      onWindow: (): void => {},
+      onTitle: (): void => {},
+    });
+    expect(rendered.type).toBe("div");
+    expect(rendered.props["className"]).toBe("pw-missing");
+    const text = (rendered as unknown as { children: unknown[] }).children.join("");
+    expect(text).toContain("star");
+    expect(text).toContain("不在了");
+  });
+
+  it("一个插件都没注册窗格时（kind 是空串）给的是另一句话，不是「窗格『』不在了」", () => {
+    const { PaneContent } = loadInternals(recordingHostRequire);
+    const rendered = PaneContent({
+      entry: null,
+      kindId: "",
+      active: true,
+      workspace: null,
+      instanceKey: "",
+      onWindow: (): void => {},
+      onTitle: (): void => {},
+    });
+    const text = (rendered as unknown as { children: unknown[] }).children.join("");
+    expect(text).toContain("还没有任何插件注册窗格");
   });
 });
 

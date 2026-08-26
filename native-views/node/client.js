@@ -1644,6 +1644,24 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   padding: 24px; text-align: center; font-size: 13px;
   color: var(--dsw-alias-label-tertiary, #8a8a8a);
 }
+/* 空态：一句话 + 一颗按钮，居中。右上角那枚「＋」跟格子标题栏里那枚同一个位置感 */
+.pw-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; padding: 24px;
+  text-align: center;
+}
+.pw-empty-text { font-size: 13px; color: var(--dsw-alias-label-tertiary, #8a8a8a); }
+.pw-empty-btn { flex: none; }
+.pw-stage-add {
+  position: absolute; top: 6px; right: 8px; z-index: 10;
+  width: 26px; height: 26px; display: grid; place-items: center; cursor: pointer;
+  color: var(--dsw-alias-label-secondary, #b0b0b0);
+  background: transparent; border: 0; border-radius: 6px;
+}
+.pw-stage-add:hover {
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
+}
 .pw-pane {
   position: absolute; display: flex; flex-direction: column; overflow: hidden;
   background: var(--dsw-alias-bg-base, #141414);
@@ -2055,17 +2073,28 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       // ── 布局树：清单与算法都到齐了才建，免得头一格是「窗格不在了」的占位 ──
       const ready = layoutApi !== null && instanceKey !== null && srcKinds !== null;
       if (ready && treeRef.current === null) {
-        const nextId = () => `n${seedRef.current++}`;
-        const saved = readLayout();
+        const seedId = () => `n${seedRef.current++}`;
+        const saved = readLayout(layoutApi);
         if (saved !== null) {
           seedRef.current = saved.seed;
           treeRef.current = saved.tree;
         } else {
-          treeRef.current = layoutApi.makeLeaf(nextId, kinds[0]?.id ?? "");
+          treeRef.current = layoutApi.makeLeaf(seedId, kinds[0]?.id ?? "");
         }
       }
 
       const nextId = React.useCallback(() => `n${seedRef.current++}`, []);
+
+      /**
+       * 开「＋」弹窗。三处共用：格子标签栏右端那枚、空态右上角那枚、空态中央那颗按钮。
+       *
+       * 打开这一刻正是人要看「有哪些窗格」的时刻，顺手重拉一次清单——实例跑着的时候
+       * attach 进来的插件不刷新页面也看得见。
+       */
+      const openPicker = React.useCallback(() => {
+        pullKinds();
+        setPicking(true);
+      }, [pullKinds]);
 
       // ── 存档 ────────────────────────────────────────────────────────────
       const save = React.useCallback(() => {
@@ -2143,6 +2172,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
         for (const { node, rect } of paneRectsRef.current) {
           if (lx < rect.x || lx > rect.x + rect.w) continue;
           if (ly < rect.y || ly > rect.y + rect.h) continue;
+          // 空格子只有一个落区。往它的边上放没有意义——分割出来的另一半仍然是空的，
+          // 人得到的是「加了一个窗格，外加一个新的空框」。高亮也照这条画，别许一个
+          // 兑现不了的落点（`dropInto` 那边还有同一条兜底）
+          if (node.tabs.length === 0) return { leafId: node.id, zone: "center", rect };
           const px = (lx - rect.x) / Math.max(1, rect.w);
           const py = (ly - rect.y) / Math.max(1, rect.h);
           let zone = "center";
@@ -2277,6 +2310,14 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 
       const dragging = drag !== null || placing !== null;
       const hint = drag?.spot ?? placing?.spot ?? null;
+      /**
+       * **空态**：树是一棵没有标签的空叶子（把标签全关光了，或者存档本来就是空的）。
+       *
+       * 判据取自 `layout.js` 的 `isEmptyTree`，不在这儿另写一份——树的形状归那边定。
+       * 不看 `panes` 是不是空数组：首帧 `size` 还没量出来时 `panes` 也是空的，那时该显示
+       * 「工作台准备中…」而不是「还没有窗格」。
+       */
+      const emptyStage = tree !== null && layoutApi !== null && layoutApi.isEmptyTree(tree) === true;
 
       return h(
         "div",
@@ -2285,8 +2326,47 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
           "div",
           { className: "pw-stage", ref: stageRef },
           tree === null ? h("div", { className: "pw-note" }, "工作台准备中…") : null,
-          // 格子的框与标题栏。按布局树的顺序画——里面没有 iframe，随便换位置
-          panes.map(({ node, rect }) =>
+          // 空态：一句话 + 一颗按钮，右上角另有一枚「＋」。**这一段是有来历的**——早先
+          // 关光所有标签之后 stage 一片空白：没有格子、没有提示、连「＋」都不在（它当时
+          // 只住在格子的标签栏右端，而一个格子都没有了），用户唯一的出路是去清
+          // localStorage。**能把自己走进死路的界面，是最贵的那种 bug。**
+          emptyStage
+            ? h(
+                "div",
+                { className: "pw-empty" },
+                h("div", { className: "pw-empty-text" }, "还没有窗格，点右上「＋」添加"),
+                h(
+                  primitives.Button ?? "button",
+                  {
+                    type: "button",
+                    className: "pw-empty-btn",
+                    onClick: openPicker,
+                    // `variant` 是 Button 自己的 prop；降级成裸 <button> 时不能带上
+                    ...(primitives.Button === undefined ? {} : { variant: "primary" }),
+                  },
+                  "添加窗格",
+                ),
+              )
+            : null,
+          // 右上角那枚「＋」：**只在空态出现**。平时它住在每个格子标签栏的右端（那本来就是
+          // 右上角），空态下一个格子都没有、得有人接住它。两条合起来的效果是「顶部永远有
+          // 一枚＋」——这正是空态那句提示里让人去点的东西
+          emptyStage
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "pw-stage-add",
+                  title: "打开其他服务",
+                  "aria-haspopup": "dialog",
+                  onClick: openPicker,
+                },
+                ICON_PLUS,
+              )
+            : null,
+          // 格子的框与标题栏。按布局树的顺序画——里面没有 iframe，随便换位置。
+          // 空态下一个都不画：那唯一的叶子是空的，画出来是个空框压在提示上面
+          (emptyStage ? [] : panes).map(({ node, rect }) =>
             h(
               "div",
               {
@@ -2342,12 +2422,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                     className: "pw-add",
                     title: "打开其他服务",
                     "aria-haspopup": "dialog",
-                    onClick: () => {
-                      // 打开这一刻正是人要看「有哪些窗格」的时刻，顺手重拉一次清单：
-                      // 实例跑着的时候 attach 进来的插件不刷新页面也看得见
-                      pullKinds();
-                      setPicking(true);
-                    },
+                    onClick: openPicker,
                   },
                   ICON_PLUS,
                 ),
@@ -2451,15 +2526,32 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     /**
      * 读布局存档。坏数据一律当没有——不该把工作台钉死在白屏上。
      *
-     * @returns {{ seed: number, tree: any } | null} 存档
+     * **空树照读不误。** 用户把标签全关光是一个正当的状态，不是坏数据：读回来是一棵空树，
+     * 外壳照着画空态（见 `Workbench` 里 `emptyTree` 那一段）。早先这里没有区分「坏档案」
+     * 与「空档案」的概念，但那不是白屏的成因——白屏是画的那一侧不认空态。这里要守的是
+     * 反过来的那条：**别因为一棵树是空的就把它当坏数据丢掉**，那会让「关光」变成「重置成
+     * 默认布局」，用户明明是想清空。
+     *
+     * 读回来顺手 `normalizeLoaded` 一遍：修 `takeTab` 之前写下的老档案里那个指向幽灵标签
+     * 的 `active`。只修产出侧不管存量，那些谎话会一路传到将来每一次拖拽与存档里。
+     *
+     * @param {any} layoutApi 布局算法模块（`/panes/layout.js`）
+     * @returns {{ seed: number, tree: any } | null} 存档；没有或认不出时是 null
      */
-    function readLayout() {
+    function readLayout(layoutApi) {
       try {
         const raw = window.localStorage.getItem(LAYOUT_KEY);
         if (raw === null) return null;
         const saved = JSON.parse(raw);
-        if (saved === null || typeof saved !== "object" || saved.tree === undefined) return null;
-        return { seed: typeof saved.seed === "number" ? saved.seed : 1, tree: saved.tree };
+        if (saved === null || typeof saved !== "object") return null;
+        const tree = saved.tree;
+        // 形状认不出来就整份丢掉、重开默认布局——那比猜用户原本想要什么诚实
+        if (tree === null || typeof tree !== "object") return null;
+        if (tree.type !== "leaf" && tree.type !== "split") return null;
+        return {
+          seed: typeof saved.seed === "number" ? saved.seed : 1,
+          tree: layoutApi?.normalizeLoaded?.(tree) ?? tree,
+        };
       } catch {
         return null;
       }
@@ -2605,6 +2697,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       createTitleBoard,
       computeLayout,
       paneSrc,
+      readLayout,
       orderTabs,
       pickWorkspace,
       hintStyle,
