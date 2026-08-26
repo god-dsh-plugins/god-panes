@@ -17,12 +17,14 @@
 ## `workbench` 不是一种窗格
 
 `?pane=workbench` 走的是 `apply` 里**单独那条分支**，不进 `PANE_MODES`、不进 Node 半的
-`KINDS`、不 `panes.register`。它是**工作台本体**：接管宿主的 `conversation` 座，整个中间
-列变成 stage。混进那张表的话 `paneModeCss` 会去裁列、`installPaneMode` 会去挂跟随会话
-——都是反的；进了 `KINDS` 更荒唐：那意味着可以把工作台拖进工作台自己的一格里。
+`KINDS`、不 `panes.register`。它是**工作台本体**：画布注册进 `shell.overlay` 座、量着中间
+列的矩形贴上去，`conversation` 座只放一个空占位把宿主原生对话页压掉。混进那张表的话
+`paneModeCss` 会去裁列、`installPaneMode` 会去挂跟随会话——都是反的；进了 `KINDS` 更荒唐：
+那意味着可以把工作台拖进工作台自己的一格里。
 
-外壳这一侧的全部细节（接管座位的三条硬规则、内容层的 key 只增不动、两种形态怎么合并、
-「＋」与放置模式、存档）住 `docs/base/pane-shell.md`。这一篇只管「裁」。
+外壳这一侧的全部细节（为什么不能坐 `conversation`、矩形怎么量、内容层的 key 只增不动、
+两种形态怎么合并、「＋」与放置模式、存档、那一套皮）住 `docs/base/pane-shell.md`。
+这一篇只管「裁」。
 
 ## `sidebar` 那一种退役了
 
@@ -300,6 +302,12 @@ DOM 那一节里有两条是**有状态的**（`stateful`）：`_collapsed` 只�
 它们不在就标「不在」、不算断——但清单里必须有它们，因为两条吃的都是宿主没公开过的东西：
 一个 CSS module 类名、一条 data 属性。工作台把自己那套分割线视觉画在后者身上，见
 `docs/base/pane-shell.md`「样式」一节。
+
+还有一条**不是 stateful、断了就是真断**：`[data-slot="conversation"]`。工作台的画布住
+`shell.overlay`、位置全靠量它的**父节点**（中列本体）——它自己 `display: contents`、rect
+恒为 0，量它等于量了个寂寞。这条要是没了，画布就贴不到中列上。`data-slot` 是宿主公开稳定
+的寻址契约（`ui-renderer/src/client/scoped-slots.tsx:669-679` 的注释写明锚点的存在不随注册
+抖动），照理不会断，但它是画布定位的唯一支点，值得有一根探针。
 
 **模块表那一节是 v2 加的，而且是有来历的**：slot-probe 当年查启动图的动态包表、判定
 `@deepseek-ai/dsh-client-ui-primitives`「模块表 require 不到」，那份结论把 v1 推去了门外

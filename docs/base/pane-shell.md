@@ -1,4 +1,4 @@
-# 外壳：长在 DSH 中间列里的一块画布
+# 外壳：贴在 DSH 中间列上的一块画布
 
 工作台那一页。它做四件事：按一棵布局树把格子摆到画布上、管每格里装的东西（iframe 或
 React 组件）、把当前会话的 cwd 转播给静态页形态的窗格、画分割线与「＋」弹窗。**它一种
@@ -12,11 +12,13 @@ v1 的外壳是一张门外的静态页（`/panes` → `shell.html`），左栏�
 ```text
 /panes  →  302  →  /?pane=workbench           一个 DSH 页面
 ├─ 左列   DSH 原生侧栏本体（折叠、设置、会话列表全原生；不再镜像）
-├─ 中列   我们接管 conversation 座（single、session-maybe、priority -1）：整列就是 stage
-│         ├─ 布局树 / 分割线 / 标签栏 / 「＋」弹窗 / 幽灵 / toast —— React + primitives
-│         ├─ 原生视图格：<iframe src="/?pane=chat|trajectory|composer|details|full|contract">
-│         └─ 组件形态格：直接渲染第三方注册的 React 组件，零 iframe
-└─ 右列   宿主详情列保持关闭
+├─ 中列   conversation 座里坐一个**空占位**（single、session-maybe、priority -1）：
+│         它一个字都不画，作用只是把宿主原生对话页压掉
+├─ 右列   宿主详情列保持关闭
+└─ 浮层   shell.overlay 座（list、**root**）里那块画布，量着中列的矩形贴上去
+          ├─ 布局树 / 分割线 / 标签栏 / 「＋」弹窗 / 幽灵 / toast —— React + primitives
+          ├─ 原生视图格：<iframe src="/?pane=chat|trajectory|composer|details|full|contract">
+          └─ 组件形态格：直接渲染第三方注册的 React 组件，零 iframe
 ```
 
 代码住 `native-views/node/client.js`（不是 panes 包）——它是本仓唯一吃宿主界面的地方，
@@ -28,14 +30,84 @@ v1 的外壳是一张门外的静态页（`/panes` → `shell.html`），左栏�
 设置弹模态时把那一格临时铺满窗口、当前会话上报）。搬进 runtime 之后**这三样一起消失**
 ——左边就是原生侧栏本体。
 
-## 为什么是 `conversation` 座，不是 `shell.overlay`
+## 画布住 `shell.overlay`，`conversation` 座只放空占位
 
-AppFrame 是一条**让步链求解器**：sidebar / center / details 在同一条水平轴上瓜分视口宽度。
-接管 `conversation` 就是接管中间那一列——尺寸由求解器给，侧栏一折叠 stage 自动被推挤开，
-**一个坐标都不用量**。走 `shell.overlay` 的话就得自己量 `_sidebarCol` 的宽度、自己跟随
-折叠，那正是 v1 的老路。
+外壳曾经**整个**坐在 `conversation` 座上（那是搬进 runtime 的第一版）。实测把它赶了出来。
 
-代价是要守 slot-probe 记下的三条硬规则（正本在 god-slot-probe 仓的 README）：
+### 赶出来的那件事：每切一次会话，每一格 iframe 都整页重载
+
+`conversation` 是 **`session-maybe`** 作用域，而这个作用域的身份规则只有一条——**adoption，
+且只有一次**：一个「生下来没有会话」的化身可以收养第一个到来的会话，身份跨过那一次
+`undefined → 首个 id` 不变；**从此它就跟严格的 session 座一样，换到另一个会话必然重挂**。
+
+宿主源码写得很直白（只读参考 `26081916mgj\deepseek-harness\packages\client\`）：
+
+- `ui-renderer/src/client/scoped-slots.tsx:534-546` 的文档注释：
+  *"switching to a DIFFERENT session remounts (component-local state must not leak between
+  sessions)"*
+- 重挂那一行在同文件 `562-591`：`SessionMaybeEntry` 见到 `info.sessionId !== adopted` 就
+  `epoch += 1`，然后 `<SessionMaybeEntryBody key={epoch} …/>`——React 的 key 换了，整棵子树
+  卸载重建
+- **作用域是声明方定死的**：`ui-layout/src/client/index.ts:124` 把 `conversation` 声明成
+  `{ kind: 'single', scope: 'session-maybe' }`，注册方没有任何选项能关掉重挂
+
+**不是我们注册方式的问题**，这一条查过了：`inject()` 的回调不会重跑（`runtime` 那边只订阅
+声明 epoch，`slots.ts:163-179`），entry 的 React key 是按 StoredEntry 身份的自增计数
+（`scoped-slots.tsx:295-305`）——两样都稳。
+
+后果比「组件状态丢了」重得多。实测标记 `.pw-stage` / `.pw-cell iframe` / `.pw-tab` 三个
+节点，在侧栏点另一个会话之后三个全不在文档里了：
+
+- **每一格 iframe 都整页重载**，而每个 iframe 都是一份完整的 DSH 前端。本机快，看不出来
+- 标题板整个换了一份新的：旧 iframe 发上来的 `panes:session-title` 按 `contentWindow`
+  引用反查发方，新外壳的 `framesRef` 里一个都认不出来——**表征就是标签上的副标题全空**
+
+宿主自己的 `ConversationRoot` 也一样被重挂，它靠把状态全放进按 sessionId 索引的 store 活
+下来（`ui-conversation/src/client/apply.ts:132,151,170`）。**这条路我们走不通**：iframe
+重载是 DOM 级的事，store 里存什么都救不回来。
+
+### `shell.overlay` 是 root 作用域，会话怎么切都不重挂
+
+`ui-layout/src/client/index.ts:83,126` 把它声明成 `{ kind: 'list', scope: 'root' }`，走的是
+`RootEntry` 那条路（`scoped-slots.tsx:603-616`），没有任何跟会话挂钩的 key。于是布局树、
+标题板、`framesRef`、拖拽状态、每一格 iframe——**全都天然活着**，一样都不用搬进 store。
+
+它还是个 **list 座、加法语义**：给一个自己的 `id`（我们用 `god-panes-workbench`）摆在宿主
+那几项旁边，不顶掉任何人。层本身是 `.frame` 的直接子节点，
+`position: absolute; inset: 0; z-index: 20; pointer-events: none`，子元素
+`pointer-events: auto`（`AppFrame.module.css:110-119`）——**它盖的是整个三栏 frame，不只中
+列**，而且 owner props 是空对象，不告诉你该画在哪儿。所以矩形得自己量。
+
+### 矩形怎么量：锚点是 `display: contents`，要量它的父节点
+
+`renderSlot('conversation')` 的渲染点外面永远包着一个
+`<div data-slot="conversation" style="display:contents">`（`scoped-slots.tsx:676`）。
+`data-slot` 是宿主**公开且稳定**的寻址契约——注释里写明「fallback、crash-face、
+undeclared-empty 全在它里面渲染，锚点的存在不随注册抖动」。
+
+> **但 `display: contents` 的元素自身没有盒子，`getBoundingClientRect()` 恒为 0。**
+> 要量的是它的 `parentElement`——那就是 `.centerCol` 本体，AppFrame 里固定的那个 grid
+> item，跨会话不重建。
+
+换算成层内坐标：`中列.rect` 减掉自己 `offsetParent`（就是那层 `.overlayLayer`）的原点。
+中间隔着的 `[data-slot]` 锚点是 `display: contents`，当不了包含块，`offsetParent` 正好跳过它。
+
+跟随靠两条：
+
+- **`ResizeObserver` 盯中列**。侧栏折叠是 `grid-template-columns` 的 transition，动画期间
+  中列逐帧改宽、RO 逐帧回调；详情列开合、窗口缩放同理
+- **一条 500ms 的巡逻**。RO 只报尺寸，**中列这个节点要是被整个换掉了它一声不吭**；巡逻
+  负责重新接线，顺便兜住「第一次渲染时锚点还没出现」。量出来跟上次一样就不 setState，
+  否则每秒白重渲染两次
+
+矩形还没量出来时容器是 0×0、不挂 stage——iframe 一挂就开始加载，让它在一个 0×0 的框里
+起步纯属白费；差的也就一帧。
+
+### 空占位那一格仍然要守三条硬规则
+
+`conversation` 座我们照旧以 `priority: -1` 占着，只是占用者换成了一个**什么都不画的空
+div**——不占的话宿主原生对话页就在画布底下跑着。它仍然在让步链里，所以 slot-probe 记下的
+三条一条不能少（正本在 god-slot-probe 仓的 README）：
 
 1. **`priority` 必须更小**（我们给 `-1`）。同优先级重复注册直接抛
    `single slot "conversation" already has a registration at priority 0 — register at a
@@ -44,15 +116,32 @@ AppFrame 是一条**让步链求解器**：sidebar / center / details 在同一�
 2. **撑满不撑破**：`width/height: 100%` + `box-sizing: border-box` +
    `min-width/min-height: 0` + **`contain: layout paint`**。最后一条是保命的：AppFrame 按
    占用者的尺寸解列宽，内容尺寸能反过来影响列宽时求解会震荡到**渲染进程卡死**——页面
-   完全无响应，只能刷新。中间列的宽度本身就是让步求解的结果，非有它不可。
-   **绝不 `position: absolute` / `fixed` 铺满**——那样就脱离了让步链，侧栏一折叠坐标就
-   对不上
+   完全无响应，只能刷新。**这一格绝不 `position: absolute` / `fixed` 铺满**
 3. **父座连坐**：占掉 `conversation` 等于端掉 ui-conversation 声明的输入 / 会话体 / hero
    那几个子座。工作台一个都不需要，所以我们**也不重新声明**——声明了就得管
 
-还要用 `ctx.slots.inject("conversation", () => ctx.slots.register(…))` 包一层：座位只在
-声明它的那条 entry 挂载期间存在，往没声明的座位注册是当场抛错；`inject` 会等它活过来
+overlay 那块画布本身是绝对定位的，但它住在 `.overlayLayer` 里、整层就 `absolute; inset: 0`，
+**本来就不参与列宽求解**——第 2 条那句「绝不 absolute」管的是坐在座位上的那一份。画布上的
+`contain: layout paint` 留着当保险（顺带把 `position: fixed` 的后代关在画布里，见「样式」
+一节里幽灵那段）。
+
+两处 `register` 都要用 `ctx.slots.inject(座名, () => ctx.slots.register(…))` 包一层：座位
+只在声明它的那条 entry 挂载期间存在，往没声明的座位注册是当场抛错；`inject` 会等它活过来
 再跑，owner 重挂载时还会重跑一遍。
+
+### 代价：两条拖拽把手各被盖掉一半
+
+画布从中列左沿铺到右沿，`z-index` 20；宿主两条列宽拖拽把手是 `.frame` 的子节点、
+`z-index` 只有 2。于是：
+
+- **侧栏那条**（`data-side="sidebar"`，8px 宽、跨在侧栏边线上）右半 4px 被盖住。**接受**
+  ——剩下的左半 4px 跟 VS Code 的 sash 一样宽，够点。为此那根缝线加粗时改成**往左长**，
+  别让 2px 里有一半钻到画布底下（见「样式」一节）
+- **详情列那条**同理被盖掉左半，而它还有一枚 12×32 的可见药丸（`::after`，居中）会被切掉
+  左半边。工作台默认不开详情列，影响面小；真要用的话从详情列那一侧还是拖得动
+
+**不为此把画布往里缩。** 缩了就得为「详情列开没开」写两套矩形，而缩出来的那条缝露的是
+`.frame` 的底色——跟画布同一个 `bg-base`，看不出来也修不好什么。
 
 ## iframe 永不换 DOM 父节点
 
@@ -183,6 +272,11 @@ v1 的链路是「会话列表格 `postMessage` 报当前会话 → 外壳登记
 v2 的 stage 长在 runtime 里，**直接从 `useSessions` 读**同一份快照，中间那条上报消息整条
 退役（`panes:current-session` 没有发方了）。
 
+`useSessions` 在 **root 作用域里照样有**——它是全局那一对之一，跟会话作用域无关
+（`scoped-slots.tsx:344-361`：`cache.root` 里就是 `useSessions` / `useWorkspaces`）。所以
+画布从 `conversation` 搬到 `shell.overlay` 之后这一段一个字都不用改；要是当初 root 拿不到，
+退路是订阅 `ctx.sessions.list`（`installSkipHero` 就是那么读快照的）。
+
 现在只剩两条：
 
 | 收方 | 通道 | 载荷 |
@@ -213,6 +307,15 @@ v2 的 stage 长在 runtime 里，**直接从 `useSessions` 读**同一份快照
 
 `sink(tabId)` **同一个 tabId 恒返回同一个函数**：组件把 `onTitle` 写进 `useEffect` 的
 依赖表是天经地义的，每渲染一次换一个新函数会让人家反复重跑副作用。值没变不触发重渲染。
+
+原生格那条链的落点抽成了纯函数 `routeSessionTitle`（有门禁钉着）。认发方**只能**靠
+`event.source` 与登记的 `contentWindow` 做引用比较——消息里没有、也不该有格子的 id，那一格
+的 iframe 压根不知道自己在工作台里叫什么。
+
+> **副标题两格全空那次事故，坏的正是这条链的前提。** 画布还坐在 `conversation` 座上时，
+> 每换一次会话整个外壳被卸了重挂：标题板换成新的一份、`framesRef` 也是新的，而旧 iframe
+> 还在往上报 —— 一条都认不出来，板上永远是空串。修法不在这条链里，在上一节：把画布搬到
+> 不重挂的 `shell.overlay`。
 
 ## 「＋」就在 stage 上
 
@@ -340,9 +443,9 @@ cannot get property "workspaces" without inject
 >
 > 门禁钉了这一条：注入的样式文本里不许出现 `brand-primary`。
 
-token 落在 `.pw-stage` 上，另外补了三个够不着它的地方——`.pw-ghost` 与
-`.pw-fallback-modal` 是 stage 的**兄弟**，`.pw-pick` 会被宿主 `Modal` 传送到 body ——
-外加下面那条侧栏把手。一个选择器列表一份声明，不抄第二遍。
+token 落在 `.pw-stage` 上，另外补了两个够不着它的地方——`.pw-fallback-modal` 是 stage 的
+**兄弟**，`.pw-pick` 会被宿主 `Modal` 传送到 body——外加下面那条侧栏把手。一个选择器列表
+一份声明，不抄第二遍。
 
 ### 缝：热区归交互，视觉归 `::before`
 
@@ -371,8 +474,16 @@ hover 那一档挂 `transition-delay: 300ms`，**只加在 hover 这一侧**：�
 
 - **只用 `[data-side="sidebar"]` 属性选择器，不碰哈希类名**——那个类名每次构建都变
 - **对准宿主那根边线画，别出现双线**：侧栏自己有 `border-right: 1px border-l1`，热区左沿
-  是「侧栏宽 - 4」而边线在「侧栏宽 - 1」，所以我们这根写死 `left: 3px`，正压在它上面；
-  变 2px 时向舞台一侧长
+  是「侧栏宽 - 4」而边线在「侧栏宽 - 1」，所以我们这根写死 `left: 3px`，正压在它上面
+  （沙箱实测 `::before` 落在 x=279–280，宿主那根 0.67px 的边线也在那儿，无双线）
+- **加粗时往左长，不往右长**（`left: 3px` → `left: 2px`）：画布在 overlay 层、`z-index`
+  20，从中列左沿铺开，会盖住这条把手右半那 4px。常显那 1px 在边线上、露在外面没事；
+  变 2px 时要是往右长就有一半钻到画布底下，看着像半根线
+
+**这根线只有一个画它的人。** 也考虑过改画在画布自己的左边缘（`.pw-stage::before`），
+否决了：那样侧栏折叠动画期间会有两个跟随节奏——把手上挂着 `transition: left`，画布靠
+`ResizeObserver` 逐帧量，差一帧就是一条断成两截的线。留在把手上，它跟着侧栏边线走，天生
+对齐。
 
 吃了宿主一条没公开过的属性，就得有探针：`DOM_CONTRACT` 里加了「侧栏那道缝」一条，标
 `stateful`（侧栏收起成轨时宿主不渲染这条把手，不在场不算断）。
@@ -392,6 +503,17 @@ hover 那一档挂 `transition-delay: 300ms`，**只加在 hover 这一侧**：�
 拖标签的幽灵长得**就是那枚标签**（同样的图标 + 名字 + 副标题排版），`opacity: 0.6`、
 浮层底色、**没有强调色边**——它是被举起来的那个东西，不是一个提示。放置模式（「＋」选完
 带着走）那枚同款，只是还没有标签、也就没有副标题，换成那句「点一下放这儿，Esc 取消」。
+
+> **幽灵是 `position: absolute`、住在 stage 里，坐标要减掉 stage 的左上角**
+> （`ghostStyle`，有门禁钉着）。写成 `position: fixed` + 直接塞 `clientX` 那版实测偏了整
+> 整一个侧栏宽（沙箱里量到 x=992，该在 712）：画布上有 `contain: layout paint`，而
+> **`contain: layout` 会把自己变成 fixed 后代的包含块**——「相对视口」当场变成「相对这块
+> 画布」，可 `left` 里塞的还是视口坐标。改 `absolute` 之后跟 `hitTest` 说的是同一套坐标
+> （那边本来就在减 stage 的 rect）。
+>
+> 同一条 `contain` 也会把 `.pw-fallback-modal`（`position: fixed; inset: 0`，只在拿不到
+> 宿主 `primitives` 时才出场的兜底弹窗）关在中列里。宿主 `Modal` 在场时走的是它自己的
+> 传送门，不受影响。
 
 ### 视觉常量在哪
 
