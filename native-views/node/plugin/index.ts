@@ -44,7 +44,8 @@ interface PanesHost {
     register(kind: {
       id: string;
       label: string;
-      icon: string;
+      /** `{ host }` 指宿主图标集里的一枚；普通字符串（emoji）仍然收，见 custom-pane 篇 */
+      icon: string | { host: string };
       src: string;
       description?: string;
       group?: "native" | "third";
@@ -63,16 +64,16 @@ interface PanesHost {
  * 前者就是完整界面，后者得在完整界面上跑自检才不误报。
  */
 const KINDS = [
-  { id: "chat", label: "对话", icon: "💬", group: "native" as const, description: "当前会话的对话流" },
-  { id: "trajectory", label: "轨迹", icon: "📊", group: "native" as const, description: "探索轨迹视图" },
-  { id: "composer", label: "输入框", icon: "✎", group: "native" as const, description: "只要输入框，专注起草" },
-  { id: "details", label: "工具详情", icon: "🔧", group: "native" as const, description: "工具调用与详情面板" },
+  { id: "chat", label: "对话", icon: { host: "IconQueueOutline14" }, group: "native" as const, description: "当前会话的对话流" },
+  { id: "trajectory", label: "轨迹", icon: { host: "IconInspectOutline12" }, group: "native" as const, description: "探索轨迹视图" },
+  { id: "composer", label: "输入框", icon: { host: "IconEditOutline16" }, group: "native" as const, description: "只要输入框，专注起草" },
+  { id: "details", label: "工具详情", icon: { host: "IconApiOutline14" }, group: "native" as const, description: "工具调用与详情面板" },
   // 「会话列表」那一种在 v2 删了：v1 的外壳是门外的静态页，左栏只能塞一个装着原生侧栏的
   // iframe（于是要一整套传声筒：折叠状态、模态铺满、当前会话上报）。v2 的 stage 就长在
   // AppFrame 的中间列里，左边**就是**原生侧栏本体——那一格连同它的 slot: "side" 一起退役。
-  { id: "full", label: "完整界面", icon: "🖥", group: "native" as const, description: "完整 DSH 界面" },
+  { id: "full", label: "完整界面", icon: { host: "IconFullscreenOutline16" }, group: "native" as const, description: "完整 DSH 界面" },
   // 升级 DSH 之后开一格看看：这一格吃了宿主界面哪些形状，逐条当场验一遍
-  { id: "contract", label: "契约自检", icon: "🩺", group: "native" as const, description: "升级后自检宿主契约" },
+  { id: "contract", label: "契约自检", icon: { host: "IconChecklistOutline14" }, group: "native" as const, description: "升级后自检宿主契约" },
 ];
 
 export const name = "god-pane-native-views";

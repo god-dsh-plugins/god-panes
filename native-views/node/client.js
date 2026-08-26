@@ -276,6 +276,68 @@ window.__ModuleLoader__.load({
       return h(Glyph, { size });
     }
 
+    /** 认不出的图标回退成它：一个圈加个问号，宿主图标集里现成的 */
+    const FALLBACK_ICON = "IconQuestionOutline14";
+
+    /** 连 primitives 都拿不到时，问号也得自己画一枚 */
+    const ICON_UNKNOWN = h(
+      "svg",
+      { viewBox: "0 0 14 14", width: 14, height: 14, fill: "none", "aria-hidden": "true" },
+      h("circle", { cx: 7, cy: 7, r: 6, stroke: "currentColor", strokeWidth: 1.2 }),
+      h("path", {
+        d: "M5.4 5.4a1.6 1.6 0 1 1 1.9 1.9v1",
+        stroke: "currentColor",
+        strokeWidth: 1.2,
+        strokeLinecap: "round",
+      }),
+      h("path", { d: "M7.3 10.1v.01", stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round" }),
+    );
+
+    /** 已经抱怨过的宿主图标名。渲染是每帧都跑的，同一个名字只 warn 一次 */
+    const warnedIcons = new Set();
+
+    /**
+     * 把描述符里的 `icon` 变成一个能画出来的东西。**三种形状**：
+     *
+     * | 写法 | 谁能给 | 画成 |
+     * |---|---|---|
+     * | `{ host: "IconQueueOutline14" }` | 两种形态都能 | 宿主图标集里那枚线框 SVG |
+     * | React 元素 / 组件 | **只有组件形态** | 原样渲染 |
+     * | 字符串（emoji / 单字） | 两种形态都能 | 一段文本 |
+     *
+     * 第三种保留是为了**老描述符零改动照样能用**——第三方仓不该因为我们换了图标风格就
+     * 必须同步发版。契约正本在 `docs/base/custom-pane.md` 与 `docs/base/pane-views.md`。
+     *
+     * `{ host }` 的名字认不出来时**回退成问号图标，并且只 warn 一次**：一个图标画不出来
+     * 不该让那一格空着，可也不能一声不吭——名字打错是开发期错误，得让人看见。
+     *
+     * @param {unknown} icon 描述符里的那个字段
+     * @param {number} size 边长（px）
+     * @returns {any} 一个 React 节点（元素或字符串）
+     */
+    function resolveIcon(icon, size) {
+      const px = typeof size === "number" ? size : 14;
+      const fallback = () => hostIcon(FALLBACK_ICON, px) ?? ICON_UNKNOWN;
+      if (typeof icon === "string") return icon.trim() === "" ? fallback() : icon;
+      // 组件：当场实例化，把 size 递进去
+      if (typeof icon === "function") return h(icon, { size: px });
+      if (icon !== null && typeof icon === "object") {
+        const host = /** @type {Record<string, unknown>} */ (icon).host;
+        if (typeof host === "string" && host.trim() !== "") {
+          const glyph = hostIcon(host, px);
+          if (glyph !== null) return glyph;
+          if (!warnedIcons.has(host)) {
+            warnedIcons.add(host);
+            console.warn(`[god-pane-native-views] 宿主图标集里没有「${host}」，这一处回退成问号`);
+          }
+          return fallback();
+        }
+        // React 元素（createElement 出来的东西带 $$typeof）：原样交出去
+        if (/** @type {Record<string, unknown>} */ (icon).$$typeof !== undefined) return icon;
+      }
+      return fallback();
+    }
+
     /**
      * 关掉标签那枚叉的**兜底**字形（宿主图标集拿不到时才用）。
      *
@@ -799,9 +861,11 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
         "aria-haspopup": "dialog",
         onClick: () => workbenchBus.emit(OPEN_PICKER),
       };
+      // 宿主图标集里那枚加号；拿不到 primitives 时退回自己那份同尺寸的内联字形
+      const plus = hostIcon("IconPlusOutline16", 16) ?? ICON_PLUS;
       return wide === true
-        ? h("button", attrs, ICON_PLUS, h("span", { className: "panes-add-label" }, "打开其他服务"))
-        : h("button", attrs, ICON_PLUS);
+        ? h("button", attrs, plus, h("span", { className: "panes-add-label" }, "打开其他服务"))
+        : h("button", attrs, plus);
     }
 
     /**
@@ -1922,7 +1986,12 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 .pw-tab:active { cursor: grabbing; }
 /* 选中 = 圆角浅块，**不画下划线** */
 .pw-tab.is-active { color: var(--pw-text); background: var(--pw-tab-active); }
-.pw-tab-icon { flex: none; font-size: 13px; line-height: 1; }
+/* 图标定宽 16、内容居中：宿主那批线框字形是 12~20 各种边长，不框一下一排标签的文字
+   起点会参差。颜色一个字不写——currentColor 跟着 .pw-tab 的文字走，不激活时灰、激活时亮 */
+.pw-tab-icon {
+  flex: none; width: 16px; height: 16px; display: grid; place-items: center;
+  font-size: 13px; line-height: 1;
+}
 .pw-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 副标题：这一格连在哪个会话上。以前这句话挤在标签栏右端一处、几个标签共用一份，
    看不出说的是谁；现在每个标签各带各的 */
@@ -2037,7 +2106,10 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
   font: inherit; text-align: left; color: inherit; background: transparent;
 }
 .pw-pick-item:hover { background: var(--pw-tab-hover); }
-.pw-pick-icon { flex: none; width: 18px; font-size: 15px; text-align: center; }
+.pw-pick-icon {
+  flex: none; width: 18px; height: 18px; display: grid; place-items: center;
+  font-size: 15px; line-height: 1;
+}
 .pw-pick-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .pw-pick-label { font-size: 13px; color: var(--pw-text); line-height: 1.2; }
 .pw-pick-desc { font-size: 11.5px; color: var(--pw-text-dim); line-height: 1.3; }
@@ -2174,7 +2246,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                     // React 会把认不出的 prop 原样写成 DOM 属性并在控制台念叨
                     ...(primitives.Button === undefined ? {} : { variant: "ghost" }),
                   },
-                  h("span", { className: "pw-pick-icon" }, kind.icon),
+                  h("span", { className: "pw-pick-icon" }, resolveIcon(kind.icon, 16)),
                   h(
                     "span",
                     { className: "pw-pick-text" },
@@ -2719,7 +2791,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
                     const entry = kindOf(tab.kind);
                     return h(PaneTab, {
                       key: tab.id,
-                      icon: entry?.icon ?? "❓",
+                      icon: resolveIcon(entry?.icon ?? null, 14),
                       label: entry?.label ?? tab.kind,
                       // 每个标签各取各的会话名，不再是整格共用右端那一句
                       subtitle: board.get(tab.id),
@@ -2802,7 +2874,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
             : h(
                 "div",
                 { className: "pw-ghost", style: ghostStyle(drag, stageBox(), 12) },
-                h("span", { className: "pw-tab-icon" }, kindOf(drag.kind)?.icon ?? "❓"),
+                h("span", { className: "pw-tab-icon" }, resolveIcon(kindOf(drag.kind)?.icon ?? null, 14)),
                 h("span", { className: "pw-tab-label" }, kindOf(drag.kind)?.label ?? drag.kind),
                 board.get(drag.tabId) === ""
                   ? null
@@ -2814,7 +2886,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
             : h(
                 "div",
                 { className: "pw-ghost", style: ghostStyle(placing, stageBox(), 14) },
-                h("span", { className: "pw-tab-icon" }, kindOf(placing.kind)?.icon ?? "❓"),
+                h("span", { className: "pw-tab-icon" }, resolveIcon(kindOf(placing.kind)?.icon ?? null, 14)),
                 h("span", { className: "pw-tab-label" }, kindOf(placing.kind)?.label ?? placing.kind),
                 h("span", { className: "pw-ghost-hint" }, "点一下放这儿，Esc 取消"),
               ),
@@ -3231,6 +3303,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       pickWorkspace,
       hintStyle,
       ghostStyle,
+      resolveIcon,
       passedThreshold,
       DRAG_THRESHOLD,
       routeSessionTitle,

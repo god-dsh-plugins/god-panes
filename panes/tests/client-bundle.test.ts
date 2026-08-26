@@ -29,7 +29,15 @@ interface Registration {
 /** `paneViews` 的服务面，本仓这一侧手抄一份用来断言 */
 interface PaneViews {
   register(kind: unknown): () => void;
-  list(): { id: string; label: string; component: unknown; group: string; description?: string }[];
+  list(): {
+    id: string;
+    label: string;
+    /** 三种形状：`{ host }` / React 元素或组件 / 普通字符串，见 assertIcon */
+    icon: unknown;
+    component: unknown;
+    group: string;
+    description?: string;
+  }[];
   subscribe(fn: () => void): () => void;
 }
 
@@ -138,6 +146,20 @@ describe("paneViews.register", () => {
     expect(() => service.register(okView({ label: "另一个" }))).toThrow(/已经被注册过了/);
   });
 
+  // icon 三种形状都放行。字符串那一档**保留是为了老描述符零改动照样能用**——第三方仓不该
+  // 因为我们换了图标风格就必须同步发版；React 元素 / 组件那一档**只有这条路能给**，
+  // 静态页形态那边要过一趟 HTTP，函数和元素都序列化不过去。
+  it.each([
+    ["宿主图标名", { host: "IconSparkle16" }],
+    ["React 组件（函数）", (): null => null],
+    ["React 元素（带 $$typeof）", { $$typeof: Symbol.for("react.element"), type: "svg" }],
+    ["emoji 字符串", "🪐"],
+  ])("icon 收 %s", (_name, icon) => {
+    const { service } = provideService();
+    service.register(okView({ icon }));
+    expect(service.list()[0]?.icon).toEqual(icon);
+  });
+
   it("迟到的注销函数不会误删同 id 的新登记", () => {
     const { service } = provideService();
     const off = service.register(okView());
@@ -152,7 +174,11 @@ describe("paneViews.register", () => {
     ["描述符不是对象", 42, /得是一个对象/],
     ["缺 id", okView({ id: undefined }), /id 得是非空字符串/],
     ["缺 label", okView({ label: "" }), /label 得是非空字符串/],
-    ["缺 icon", okView({ icon: undefined }), /icon 得是非空字符串/],
+    ["缺 icon", okView({ icon: undefined }), /icon 得是 \{ host/],
+    // 空串是「给了但等于没给」——比 undefined 更该说清楚，不然人会盯着自己那行 icon: "" 发呆
+    ["icon 是空串", okView({ icon: "" }), /icon 是空串/],
+    ["icon 给了个空对象", okView({ icon: {} }), /icon 得是 \{ host/],
+    ["icon 的 host 不是字符串", okView({ icon: { host: 42 } }), /icon 得是 \{ host/],
     ["id 带大写", okView({ id: "Star" }), /不合法/],
     ["component 不是函数", okView({ component: "<div/>" }), /component 得是一个 React 组件/],
     ["group 不认识", okView({ group: "别的" }), /group .* 不认识/],

@@ -108,6 +108,23 @@ describe("拒绝的理由", () => {
     expect(() => registry.register({ ...good, label: "   " })).toThrow(/label/);
   });
 
+  // icon 两种形状：宿主图标名（推荐）与普通字符串（emoji，**保留是为了老描述符零改动
+  // 照样能用**）。函数与 React 元素在这条路上一律拒收：这份描述符要经 /panes/kinds 走
+  // HTTP，JSON.stringify 会把函数整个丢掉、把元素打成一坨没法渲染的对象。
+  it("icon 收宿主图标名，原样进清单", () => {
+    const registry = createPaneRegistry();
+    registry.register({ ...good, icon: { host: "IconSparkle16" } });
+    expect(registry.list()[0]?.icon).toEqual({ host: "IconSparkle16" });
+  });
+
+  it("icon 给函数 / React 元素一律拒收——那条路要过 HTTP，序列化不过去", () => {
+    const registry = createPaneRegistry();
+    expect(() => registry.register({ ...good, icon: (): null => null })).toThrow(/icon/);
+    expect(() => registry.register({ ...good, icon: { $$typeof: Symbol.for("react.element") } })).toThrow(/icon/);
+    expect(() => registry.register({ ...good, icon: { host: "" } })).toThrow(/icon/);
+    expect(() => registry.register({ ...good, icon: ["IconSparkle16"] })).toThrow(/icon/);
+  });
+
   it("不是对象就抛错", () => {
     const registry = createPaneRegistry();
     expect(() => registry.register("notes")).toThrow(/对象/);

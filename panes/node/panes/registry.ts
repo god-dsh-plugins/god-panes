@@ -9,14 +9,27 @@
  * 任何东西。错了当场抛人话，比让一个字段缺失的窗格安静地进到菜单里强。
  */
 
+/**
+ * 标签栏与菜单上的小图标。**静态页形态只有这两种形状**：
+ *
+ * - `{ host: "IconPlusOutline16" }` —— 宿主图标集里的一枚（`ui-primitives` 再导出的那批
+ *   `Icon*`）。线框 SVG、跟着 `currentColor` 走，跟整个界面一个气质。**推荐这种**
+ * - 普通字符串 —— emoji 或单字，外壳渲染成文本。**保留是为了老描述符零改动照样能用**
+ *
+ * 为什么没有「给个 React 元素」那一档：这份描述符要经 `/panes/kinds` 走一趟 HTTP，
+ * **必须可序列化**，函数和元素都过不去。要给元素得走组件形态（浏览器侧的
+ * `paneViews.register`，见 `docs/base/pane-views.md`）。
+ */
+export type PaneIcon = string | { host: string };
+
 /** 一个窗格的描述符。前四个必填，slot 可选 */
 export interface PaneKind {
   /** 唯一标识。会进布局树、也会进 URL，所以只允许小写字母数字和连字符 */
   id: string;
   /** 菜单与标签栏上显示的名字 */
   label: string;
-  /** 标签栏上的小图标，一到两个字符（emoji） */
-  icon: string;
+  /** 标签栏上的小图标，见 {@link PaneIcon} */
+  icon: PaneIcon;
   /** 页面地址。**必须是本实例的绝对路径**，理由见 assertKind */
   src: string;
   /**
@@ -89,7 +102,7 @@ function assertKind(candidate: unknown): PaneKind {
   const raw = candidate as Record<string, unknown>;
   const id = text(raw.id, "id");
   const label = text(raw.label, "label");
-  const icon = text(raw.icon, "icon");
+  const icon = assertIcon(raw.icon);
   const src = text(raw.src, "src");
 
   if (!ID_PATTERN.test(id)) {
@@ -129,4 +142,22 @@ function text(value: unknown, field: string): string {
     throw new Error(`窗格描述符的 ${field} 得是非空字符串`);
   }
   return value;
+}
+
+/**
+ * 校验 icon，见 {@link PaneIcon}。
+ *
+ * **函数与 React 元素在这条路上一律拒收**：这份描述符要经 `/panes/kinds` 走 HTTP，
+ * `JSON.stringify` 会把函数整个丢掉、把元素打成一坨没法渲染的对象——静默收下的表现是
+ * 「我明明给了图标，标签上却是个问号」，查起来毫无线索。想给元素就走组件形态。
+ */
+function assertIcon(value: unknown): PaneIcon {
+  if (typeof value === "string") return text(value, "icon");
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const host = (value as Record<string, unknown>).host;
+    if (typeof host === "string" && host.trim() !== "") return { host };
+  }
+  throw new Error(
+    `窗格描述符的 icon 得是 { host: "宿主图标名" } 或一个字符串（emoji），收到 ${JSON.stringify(value) ?? typeof value}`,
+  );
 }

@@ -57,7 +57,7 @@ window.__ModuleLoader__.load({
      * 安静地进到工作台里强——那种错的表现是「点了那一格什么都不显示」。
      *
      * @param {unknown} candidate 消费方给的描述符
-     * @returns {{ id: string, label: string, icon: string, component: Function,
+     * @returns {{ id: string, label: string, icon: any, component: Function,
      *             description?: string, group: "native" | "third" }} 规范化后的那份
      */
     function assertView(candidate) {
@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
       const raw = /** @type {Record<string, unknown>} */ (candidate);
       const id = text(raw.id, "id");
       const label = text(raw.label, "label");
-      const icon = text(raw.icon, "icon");
+      const icon = assertIcon(raw.icon, id);
       if (!ID_PATTERN.test(id)) {
         throw new Error(`组件形态窗格 id "${id}" 不合法：只能用小写字母、数字和连字符，且以字母数字开头`);
       }
@@ -95,6 +95,41 @@ window.__ModuleLoader__.load({
       // 「没这个键」在下游是两回事（外壳按 `typeof === "string"` 判要不要画那行小字）
       if (raw.description !== undefined) view.description = text(raw.description, "description");
       return view;
+    }
+
+    /**
+     * 校验组件形态的 `icon`。**三种形状都放行**：
+     *
+     * | 写法 | 渲染成 |
+     * |---|---|
+     * | `{ host: "IconChecklistOutline14" }` | 宿主图标集里那枚线框 SVG |
+     * | React 元素 / 组件 | 原样渲染——**只有这条路能给**，静态页形态那边要过 HTTP |
+     * | 字符串（emoji / 单字） | 一段文本。老描述符零改动照样能用 |
+     *
+     * 契约正本在 `docs/base/pane-views.md`；`{ host }` 那个名字认不认得出来是**外壳**的事
+     * （认不出就回退成问号图标并 warn 一次），这里只管形状——登记处根本拿不到 primitives。
+     *
+     * @param {unknown} value 消费方给的 icon
+     * @param {string} id 这个窗格的 id，进报错原话
+     * @returns {any} 校验通过的那份，原样交出去
+     */
+    function assertIcon(value, id) {
+      if (typeof value === "string") {
+        if (value.trim() === "") {
+          throw new Error(`组件形态窗格 "${id}" 的 icon 是空串：要么给字符，要么给 { host } / React 元素`);
+        }
+        return value;
+      }
+      // 组件（函数）与元素（带 $$typeof 的对象）都收
+      if (typeof value === "function") return value;
+      if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+        const host = /** @type {Record<string, unknown>} */ (value).host;
+        if (typeof host === "string" && host.trim() !== "") return { host };
+        if (/** @type {Record<string, unknown>} */ (value).$$typeof !== undefined) return value;
+      }
+      throw new Error(
+        `组件形态窗格 "${id}" 的 icon 得是 { host: "宿主图标名" }、一个 React 元素 / 组件，或者一个字符串（emoji）`,
+      );
     }
 
     /**

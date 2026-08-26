@@ -120,6 +120,7 @@ interface WorkbenchInternals {
     stageRect: { left: number; top: number } | null,
     nudge: number,
   ) => { left: number; top: number };
+  resolveIcon: (icon: unknown, size: number) => unknown;
   passedThreshold: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean;
   DRAG_THRESHOLD: number;
   paneSrc: (src: string, instanceKey: string) => string;
@@ -1514,6 +1515,83 @@ describe("拖拽幽灵的坐标：视口坐标要减掉 stage 的左上角", () 
     expect(ghostStyle({ x: 100, y: 100 }, null, 12)).toEqual({ left: 112, top: 112 });
     // 「＋」选完那一刻还没动过鼠标，placing 的 x/y 是 0
     expect(ghostStyle(null, { left: 280, top: 0 }, 14)).toEqual({ left: -266, top: 14 });
+  });
+});
+
+describe("icon 三种形状：宿主图标名 / React 元素 / 字符串", () => {
+  /** 一份带图标集的假 primitives——只有它在场，{ host } 那一档才画得出来 */
+  const IconSparkle16 = (): null => null;
+  const IconQuestionOutline14 = (): null => null;
+  const withIcons = (name: string): unknown => {
+    if (name === "react") return recordingHostRequire("react");
+    if (name !== "@deepseek-ai/dsh-client-ui-primitives") {
+      throw new Error(`bundle 问宿主要了没桩过的模块：${name}`);
+    }
+    return { IconSparkle16, IconQuestionOutline14 };
+  };
+
+  it("{ host } 拿宿主图标集里那一枚，size 递进去", () => {
+    const { resolveIcon } = loadInternals(withIcons);
+    const rendered = resolveIcon({ host: "IconSparkle16" }, 14) as {
+      type: unknown;
+      props: Record<string, unknown>;
+    };
+    expect(rendered.type).toBe(IconSparkle16);
+    expect(rendered.props["size"]).toBe(14);
+  });
+
+  // 只有组件形态能给这一档：静态页形态那份描述符要过 HTTP，序列化不过去
+  it("React 组件当场实例化，React 元素原样交出去", () => {
+    const { resolveIcon } = loadInternals(withIcons);
+    const Custom = (): null => null;
+    const asComponent = resolveIcon(Custom, 16) as { type: unknown; props: Record<string, unknown> };
+    expect(asComponent.type).toBe(Custom);
+    expect(asComponent.props["size"]).toBe(16);
+
+    const element = { $$typeof: Symbol.for("react.element"), type: "svg" };
+    expect(resolveIcon(element, 14)).toBe(element);
+  });
+
+  // 保留这一档是为了**老描述符零改动照样能用**：第三方仓不该因为我们换了图标风格就必须
+  // 同步发版
+  it("普通字符串原样当文本画出来", () => {
+    const { resolveIcon } = loadInternals(withIcons);
+    expect(resolveIcon("🪐", 14)).toBe("🪐");
+    expect(resolveIcon("Ｎ", 14)).toBe("Ｎ");
+  });
+
+  it("host 名字认不出来 → 回退成问号图标，且只 warn 一次", () => {
+    const { resolveIcon } = loadInternals(withIcons);
+    const warned: unknown[] = [];
+    const real = console.warn;
+    console.warn = (...args: unknown[]): void => {
+      warned.push(args[0]);
+    };
+    try {
+      const first = resolveIcon({ host: "IconNoSuchThing" }, 14) as { type: unknown };
+      expect(first.type).toBe(IconQuestionOutline14);
+      // 渲染是每帧都跑的，同一个名字刷屏毫无价值
+      resolveIcon({ host: "IconNoSuchThing" }, 14);
+      resolveIcon({ host: "IconNoSuchThing" }, 14);
+      expect(warned.length).toBe(1);
+      expect(String(warned[0])).toContain("IconNoSuchThing");
+    } finally {
+      console.warn = real;
+    }
+  });
+
+  it("空的 / 认不出的形状一律回退成问号，不让那一格空着", () => {
+    const { resolveIcon } = loadInternals(withIcons);
+    for (const bad of [null, undefined, "", "   ", 42, {}, { host: "" }]) {
+      const rendered = resolveIcon(bad, 14) as { type: unknown };
+      expect(rendered.type).toBe(IconQuestionOutline14);
+    }
+  });
+
+  it("连 primitives 都拿不到也不炸——问号自己画一枚", () => {
+    const { resolveIcon } = loadInternals(recordingHostRequire);
+    const rendered = resolveIcon({ host: "IconSparkle16" }, 14) as { type: unknown };
+    expect(rendered.type).toBe("svg");
   });
 });
 
