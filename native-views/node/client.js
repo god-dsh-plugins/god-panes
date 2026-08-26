@@ -124,6 +124,7 @@ window.__ModuleLoader__.load({
       { key: "文本滚动区", selector: "[data-input-scroll]", purpose: "出厂 336px 天花板挂在它身上，顶满要解除" },
       { key: "文本高亮层", selector: "[data-input-backdrop]", purpose: "认出三层叠那一层容器，给它 flex 让内容长得起来" },
       { key: "视图区插槽", selector: "[data-slot]", purpose: "输入框格收掉的就是它。display: contents，自身 rect 恒为 0" },
+      { key: "中列锚点", selector: '[data-slot="conversation"]', purpose: "工作台的画布住 shell.overlay，靠量它**的父节点**（就是中列）来跟随三列求解。它自己 display: contents、rect 恒为 0，量它等于量了个寂寞" },
     ];
 
     /**
@@ -1247,19 +1248,19 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     const LAYOUT_MODULE_URL = "/panes/layout.js";
 
     /**
-     * 接管 `conversation` 座那个根元素的样式。**这一段是 slot-probe 用一次渲染器卡死
-     * 换来的**，逐条都不能少（原文见 god-slot-probe 的「占 single 座的三条硬规则」）：
+     * 「撑满不撑破」那一套。两个用户：`conversation` 座里那个**空占位**，与 overlay
+     * 容器里装 stage 的那层。**这一段是 slot-probe 用一次渲染器卡死换来的**，逐条都不能
+     * 少（原文见 god-slot-probe 的「占 single 座的三条硬规则」）：
      *
      * - `width/height: 100%` + `box-sizing: border-box`：**撑满，但不撑破**
      * - `min-width/min-height: 0`：flex/grid 子项的默认 `min-*: auto` 会让内容顶出容器
      * - `contain: layout paint`：**这条是保命的那条**。AppFrame 是一条让步链求解器，按
      *   占用者的尺寸解列宽；内容尺寸能反过来影响列宽时求解会震荡到**渲染进程卡死**——
-     *   页面完全无响应，只能刷新。中间列的宽度本身就是让步求解的结果，非有它不可
+     *   页面完全无响应，只能刷新
      *
-     * **绝不 absolute / fixed 铺满。** 那样这一格就脱离了让步链：侧栏一折叠，求解器算出
-     * 的新列宽跟我们钉死的坐标对不上，轻则错位、重则再次把求解器搅进震荡。整列的尺寸
-     * 归 AppFrame 管，我们只负责在给到的那块地方里画，这是接管 `conversation` 而不是
-     * 接管 `shell.overlay` 的全部理由。
+     * 占位那一份**绝不 absolute / fixed 铺满**：那样它就脱离了让步链。真正画东西的那块
+     * 画布现在住 `shell.overlay`、是绝对定位的，但它在 overlay 层里、整层
+     * `position: absolute; inset: 0`，本来就不参与列宽求解——见 `WORKBENCH_OVERLAY_STYLE`。
      */
     const WORKBENCH_ROOT_STYLE = {
       width: "100%",
@@ -1270,6 +1271,33 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       contain: "layout paint",
       overflow: "hidden",
       position: "relative",
+    };
+
+    /**
+     * overlay 容器的固定那半边样式（位置与尺寸每次量出来现拼）。
+     *
+     * 它是 `shell.overlay` 那一层里的一块绝对定位区域，量着中列的矩形走。`pointer-events`
+     * 显式写 `auto`：宿主那层是 `pointer-events: none`、靠 `.overlayLayer > *` 把直接子节点
+     * 打开，而我们隔着一个 `[data-slot]` 锚点——这个属性是继承的，此刻拿得到，但明写一遍
+     * 不吃亏。
+     */
+    const WORKBENCH_OVERLAY_STYLE = {
+      position: "absolute",
+      boxSizing: "border-box",
+      minWidth: 0,
+      minHeight: 0,
+      contain: "layout paint",
+      overflow: "hidden",
+      pointerEvents: "auto",
+    };
+
+    /** 还没量出中列矩形时的样子：0×0、看不见，但仍在文档里（要拿它的 offsetParent 量） */
+    const WORKBENCH_OVERLAY_HIDDEN = {
+      ...WORKBENCH_OVERLAY_STYLE,
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
     };
 
     /**
@@ -1791,17 +1819,24 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
 
    **只认 data-side 属性、不碰哈希类名**：那个类名每次构建都变。侧栏那根 border-right
    落在热区内部第 3~4px（热区左沿 = 侧栏宽 - 4，边线 = 侧栏宽 - 1），所以我们这根就画
-   在 left: 3px 上，正压着它，不会出现双线。 */
+   在 left: 3px 上，正压着它，不会出现双线（沙箱实测：::before 落在 x=279–280，宿主边线
+   0.67px 也在那儿，无双线）。
+
+   **加粗时往左长，不往右长。** 工作台的画布住 overlay 层（z-index 20）、从中列左沿铺开，
+   而这条把手 z-index 只有 2——画布会盖住它右半那 4px。常显那 1px 在 x=侧栏宽-1，露在外面
+   没事；变 2px 时要是往右长（left: 3px; width: 2px）就有一半钻到画布底下，看着像半根线。
+   写成 left: 2px 之后整根都待在侧栏那一侧。热区剩下的可点范围也只剩左半 4px——跟 VS Code
+   的 sash 一样宽，够用。 */
 [data-side="sidebar"]::before {
   content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px;
   background: var(--pw-line);
-  transition: background-color 90ms linear, width 90ms linear;
+  transition: background-color 90ms linear, width 90ms linear, left 90ms linear;
 }
 [data-side="sidebar"]:hover::before {
-  background: var(--pw-accent); width: 2px; transition-delay: 300ms;
+  background: var(--pw-accent); left: 2px; width: 2px; transition-delay: 300ms;
 }
 [data-side="sidebar"][data-dragging="true"]::before {
-  background: var(--pw-accent); width: 2px; transition-delay: 0ms;
+  background: var(--pw-accent); left: 2px; width: 2px; transition-delay: 0ms;
 }
 /* 落点提示：中性灰半透明色块，没有边框也没有圆角（VS Code 的 dropBackground 就是灰的）。
    用强调色画会让「往这儿放」看起来像「这一格被选中了」 */
@@ -2238,15 +2273,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       // ── 格子标题：原生格把 displayTitle 报上来（页头被裁掉了，不然看不出在哪个会话）
       React.useEffect(() => {
         const onMessage = (event) => {
-          if (event.origin !== window.origin) return;
-          const data = event.data;
-          if (data === null || typeof data !== "object") return;
-          if (data.type !== "panes:session-title") return;
-          for (const [tabId, win] of framesRef.current) {
-            if (win !== event.source) continue;
-            board.set(tabId, data.title);
-            return;
-          }
+          routeSessionTitle(event, framesRef.current, board, window.origin);
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
@@ -2649,6 +2676,36 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
+     * 把一条 `panes:session-title` 落到**发它那一格**的标题板上。
+     *
+     * 认发方靠 `event.source` 与登记的 `contentWindow` **引用比较**——跨源一样成立，
+     * 而且这是唯一可靠的判据：消息里没有、也不该有格子的 id（那一格的 iframe 压根不知道
+     * 自己在工作台里叫什么）。认不出发方就静默丢掉：那多半是上一茬外壳留下的 iframe，
+     * 或者别的插件在发同名消息。
+     *
+     * 抽成纯函数是为了让门禁摸得到这条接线——副标题空着那次事故，坏的正是这一段的
+     * 前提（外壳被整个重挂，framesRef 换了一份，旧 iframe 报的标题谁也认不出来）。
+     *
+     * @param {any} event message 事件
+     * @param {Map<string, any>} frames tabId → 那一格 iframe 的 contentWindow
+     * @param {{ set: (tabId: string, text: any) => void }} board 标题板
+     * @param {string} origin 本页的 origin，非同源一律不收
+     * @returns {string | null} 落到了哪个 tabId；没认出发方是 null
+     */
+    function routeSessionTitle(event, frames, board, origin) {
+      if (event.origin !== origin) return null;
+      const data = event.data;
+      if (data === null || typeof data !== "object") return null;
+      if (data.type !== "panes:session-title") return null;
+      for (const [tabId, win] of frames) {
+        if (win !== event.source) continue;
+        board.set(tabId, data.title);
+        return tabId;
+      }
+      return null;
+    }
+
+    /**
      * 幽灵该摆在 stage 里的哪个坐标。
      *
      * **鼠标坐标是视口的，幽灵是 stage 里的绝对定位**，所以要减掉 stage 自己的左上角。
@@ -2712,27 +2769,158 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
     }
 
     /**
-     * 装工作台：接管宿主的 `conversation` 座。
+     * `conversation` 座里的空占位。
      *
-     * `ctx.slots.inject` 那一层不能省——**座位只在声明它的那条 entry 挂载期间存在**，
+     * 它**什么都不画**，唯一的作用是把宿主原生的对话页压掉——工作台真正的画布住
+     * `shell.overlay`（理由见 `installWorkbench`）。三条硬规则照守：这一格仍然在让步链
+     * 里，撑破了照样能把求解器搅进震荡。
+     *
+     * 这个占位是 `session-maybe` 作用域，**每换一次会话就被整个卸了重挂**——无所谓，
+     * 它一个字节的状态都没有。
+     *
+     * @returns {any} 一个空 div
+     */
+    function WorkbenchSeat() {
+      return h("div", { style: WORKBENCH_ROOT_STYLE, "data-panes-workbench-seat": "" });
+    }
+
+    /**
+     * 工作台的画布，住 `shell.overlay`（root 作用域）。
+     *
+     * **位置靠量出来**：`renderSlot("conversation")` 的锚点是
+     * `<div data-slot="conversation" style="display:contents">`，`data-slot` 是宿主公开
+     * 稳定的寻址契约。但 `display: contents` 的元素**自身没有盒子、rect 恒为 0**，所以量
+     * 的是它的 `parentElement`——那就是中列本体（AppFrame 里固定的那个 grid item，跨会话
+     * 不重建）。坐标再减掉自己 `offsetParent`（宿主的 overlay 层）的原点，换成层内坐标。
+     *
+     * 跟随靠 `ResizeObserver` 盯中列：侧栏折叠是 grid track 的 transition，动画期间中列
+     * 逐帧改宽，RO 逐帧回调；详情列开合、窗口缩放同理。另有一条 500ms 的巡逻——RO 只说
+     * 尺寸，**中列这个节点要是被换掉了它一声不吭**，巡逻负责重新接线，顺便兜住「第一次
+     * 渲染时锚点还没出现」。
+     *
+     * @param {any} props 框架标准 props（root 作用域：useSessions / useWorkspaces）
+     * @returns {any} 一块绝对定位的画布
+     */
+    function WorkbenchOverlay(props) {
+      const hostRef = React.useRef(null);
+      const [box, setBox] = React.useState(null);
+
+      React.useEffect(() => {
+        let alive = true;
+        let observer = null;
+        let watched = null;
+
+        const measure = () => {
+          const own = hostRef.current;
+          if (!alive || own === null || own === undefined || watched === null) return;
+          // offsetParent 是宿主那层 .overlayLayer——中间隔着的 [data-slot] 锚点是
+          // display: contents，当不了包含块，正好跳过
+          const base = own.offsetParent ?? own.parentElement;
+          if (base === null || base === undefined) return;
+          const target = watched.getBoundingClientRect();
+          const origin = base.getBoundingClientRect();
+          const next = {
+            left: target.left - origin.left,
+            top: target.top - origin.top,
+            width: target.width,
+            height: target.height,
+          };
+          // 一样就别 setState：巡逻每 500ms 量一次，不挡一下就是每秒两次重渲染
+          setBox((prev) =>
+            prev !== null &&
+            prev.left === next.left &&
+            prev.top === next.top &&
+            prev.width === next.width &&
+            prev.height === next.height
+              ? prev
+              : next,
+          );
+        };
+
+        const wire = () => {
+          if (!alive) return;
+          // 锚点 display: contents，量它等于量了个寂寞——要的是它的父节点，中列本体
+          const column = document.querySelector(S["中列锚点"])?.parentElement ?? null;
+          if (column === null) return; // 还没渲染出来，下一轮巡逻再来
+          if (column !== watched) {
+            if (observer !== null) observer.disconnect();
+            watched = column;
+            observer = new ResizeObserver(measure);
+            observer.observe(column);
+          }
+          measure();
+        };
+
+        wire();
+        const patrol = window.setInterval(wire, 500);
+        window.addEventListener("resize", measure);
+        return () => {
+          alive = false;
+          window.clearInterval(patrol);
+          window.removeEventListener("resize", measure);
+          if (observer !== null) observer.disconnect();
+        };
+      }, []);
+
+      return h(
+        "div",
+        {
+          ref: hostRef,
+          style: box === null ? WORKBENCH_OVERLAY_HIDDEN : { ...WORKBENCH_OVERLAY_STYLE, ...box },
+        },
+        // 量出中列矩形之前不挂 stage：iframe 一挂就开始加载，让它在一个 0×0 的框里起步
+        // 纯属白费；差的也就一帧
+        box === null ? null : h(Workbench, props),
+      );
+    }
+
+    /**
+     * 装工作台：`shell.overlay` 画画布，`conversation` 座只放一个空占位。
+     *
+     * > **为什么不直接占 `conversation`。** 那个座是 `session-maybe` 作用域，而它的身份
+     * > 只有一次「无会话 → 首个会话」的 adoption 能保住：**会话 A 换到会话 B 必然重挂**
+     * > （宿主 `ui-renderer/src/client/scoped-slots.tsx:534-546` 的原话是
+     * > "component-local state must not leak between sessions"，重挂那一行在同文件
+     * > 562-591：`epoch += 1` 之后 `key={epoch}`）。作用域是声明方
+     * > `ui-layout/src/client/index.ts:124` 定死的，注册方没有任何选项能关掉。
+     * >
+     * > 后果不是「状态丢了」这么轻：**每切一次会话，工作台里每一格 iframe 都整页重载**
+     * > ——每个 iframe 都是一份完整的 DSH 前端。宿主自己的 `ConversationRoot` 靠把状态
+     * > 全塞进按 sessionId 索引的 store 活下来，**这条路我们走不通**：iframe 重载是 DOM
+     * > 级的事，store 存什么都救不回来。实测的表征是副标题两格全空——旧 iframe 报上来的
+     * > `panes:session-title` 落到了新外壳的 `framesRef` 上，一个都认不出来。
+     * >
+     * > `shell.overlay` 是 **root 作用域**（同文件 `126`）、走 `RootEntry` 那条路，会话
+     * > 怎么切都不重挂。布局树、标题板、`framesRef`、拖拽状态、每一格 iframe——全都天然
+     * > 活着，一样都不用搬进 store。
+     *
+     * `ctx.slots.inject` 那两层都不能省——**座位只在声明它的那条 entry 挂载期间存在**，
      * 往一个没声明的座位注册是当场抛错，而这发生在 apply 期，整页只剩一句
      * "Failed to load plugins"。`inject` 会等它活过来再跑我们这段，owner 重挂载时还会
      * 重跑一遍。
      *
-     * `priority: -1` 是硬要求：single 座同优先级重复注册直接抛
+     * `conversation` 那边 `priority: -1` 仍是硬要求：single 座同优先级重复注册直接抛
      * `single slot "conversation" already has a registration at priority 0 —
      * register at a different priority to shadow it (lowest renders)`。
+     * **不重新声明子座**：占用者本来可以声明输入 / 会话 / hero 那几个，但工作台一个都不
+     * 需要——声明了就得管。
      *
-     * **不重新声明子座。** `conversation` 的占用者本来可以声明输入 / 会话 / hero 那几个
-     * 子座，但工作台一个都不需要——声明了就得管，而我们只想要一块地方。
+     * `shell.overlay` 是 list 座、加法语义：给一个自己的 `id` 摆在宿主那几项旁边，不顶掉
+     * 任何人。
      *
      * @param {any} ctx 客户端根上下文
      */
     function installWorkbench(ctx) {
       injectWorkbenchStyle();
       ctx.slots.inject("conversation", () =>
-        ctx.slots.register({ name: "conversation", priority: -1 }, Workbench),
+        ctx.slots.register({ name: "conversation", priority: -1 }, WorkbenchSeat),
       );
+      ctx.slots.inject("shell.overlay", () => [
+        ctx.slots.register(
+          { name: "shell.overlay", id: "god-panes-workbench", order: 0, label: () => "窗格工作台" },
+          WorkbenchOverlay,
+        ),
+      ]);
     }
 
     /**
@@ -2856,6 +3044,7 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       pickWorkspace,
       hintStyle,
       ghostStyle,
+      routeSessionTitle,
       // 一个格子里画什么全在这一个组件里判（三类内容各走各的），而它**没有 hook**——
       // 门禁可以当普通函数直接调，验「组件形态拿到的 props 是不是那几样」
       PaneContent,

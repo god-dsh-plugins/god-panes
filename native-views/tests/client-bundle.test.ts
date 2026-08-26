@@ -92,6 +92,12 @@ interface WorkbenchInternals {
     list: () => unknown[];
     subscribe: (fn: () => void) => () => void;
   };
+  routeSessionTitle: (
+    event: unknown,
+    frames: Map<string, unknown>,
+    board: { set: (tabId: string, text: unknown) => void },
+    origin: string,
+  ) => string | null;
   createTitleBoard: (onChange: () => void) => {
     sink: (tabId: string) => (text: unknown) => void;
     set: (tabId: string, text: unknown) => void;
@@ -831,9 +837,10 @@ describe("client bundle", () => {
  *
  * @returns 注册的 spec、经过的 slots.inject、注入的样式文本
  */
-function applyWorkbench(): {
+function applyWorkbench(hostRequire: (name: string) => unknown = fakeHostRequire): {
   injected: unknown[];
   specs: Record<string, unknown>[];
+  seats: { spec: Record<string, unknown>; component: (props: unknown) => unknown }[];
   css: string;
 } {
   const styles: { textContent?: string }[] = [];
@@ -849,17 +856,22 @@ function applyWorkbench(): {
       },
     },
   );
-  const exports = registered?.factory(fakeHostRequire) ?? {};
+  const exports = registered?.factory(hostRequire) ?? {};
   const injected: unknown[] = [];
   const specs: Record<string, unknown>[] = [];
+  const seats: { spec: Record<string, unknown>; component: (props: unknown) => unknown }[] = [];
   const ctx = {
     slots: {
       inject: (name: string, factory: () => unknown): void => {
         injected.push(name);
         factory();
       },
-      register: (spec: Record<string, unknown>): (() => void) => {
+      register: (
+        spec: Record<string, unknown>,
+        component: (props: unknown) => unknown,
+      ): (() => void) => {
         specs.push(spec);
+        seats.push({ spec, component });
         return (): void => {};
       },
     },
@@ -875,10 +887,46 @@ function applyWorkbench(): {
     },
   };
   (exports["apply"] as (c: unknown) => void)(ctx);
-  return { injected, specs, css: styles.map((one) => one.textContent ?? "").join("\n") };
+  return { injected, specs, seats, css: styles.map((one) => one.textContent ?? "").join("\n") };
 }
 
-describe("?pane=workbench 接管 conversation 座", () => {
+describe("?pane=workbench 画布住 shell.overlay，conversation 座只放空占位", () => {
+  // 根因：conversation 是 session-maybe 作用域，身份只有一次「无会话 → 首个会话」的
+  // adoption 能保住，**会话 A→B 必然重挂**（宿主 scoped-slots.tsx:534-546 / 562-591）。
+  // 重挂的后果不是「状态丢了」这么轻：工作台里每一格 iframe 都是一份完整 DSH 前端，
+  // 全都整页重载；而 store 那条续命的路我们走不通——iframe 重载是 DOM 级的事。
+  // shell.overlay 是 root 作用域，走 RootEntry，会话怎么切都不重挂。
+  it("画布注册进 shell.overlay，带自己的 id（list 座、加法语义，不顶任何人）", () => {
+    const { injected, specs } = applyWorkbench();
+    expect(injected).toContain("shell.overlay");
+    const overlay = specs.filter((one) => one["name"] === "shell.overlay");
+    expect(overlay.length).toBe(1);
+    expect(overlay[0]?.["id"]).toBe("god-panes-workbench");
+    // list 座认 id，不认 priority——别把 single 座那套抄过来
+    expect(overlay[0]?.["priority"]).toBeUndefined();
+  });
+
+  it("conversation 座里坐的是空占位，不是 stage——画布不能挂在会随会话重挂的座上", () => {
+    const { seats } = applyWorkbench(recordingHostRequire);
+    const seat = seats.find((one) => one.spec["name"] === "conversation");
+    expect(seat).toBeDefined();
+    const rendered = seat?.component({}) as {
+      type: unknown;
+      props: Record<string, unknown>;
+      children: unknown[];
+    };
+    expect(rendered.type).toBe("div");
+    // 一个字都不画：它的全部作用就是把宿主原生对话页压掉
+    expect(rendered.children.filter((one) => one !== undefined && one !== null)).toEqual([]);
+    expect(rendered.props["data-panes-workbench-seat"]).toBe("");
+    // 三条硬规则还在——这一格仍然在让步链里，撑破了照样能把求解器搅进震荡
+    const style = rendered.props["style"] as Record<string, unknown>;
+    expect(style["width"]).toBe("100%");
+    expect(style["contain"]).toBe("layout paint");
+    expect(style["position"]).not.toBe("fixed");
+    expect(style["position"]).not.toBe("absolute");
+  });
+
   it("经 slots.inject 注册进 conversation 座，priority 必须是 -1", () => {
     const { injected, specs } = applyWorkbench();
     // inject 那一层不能省：座位只在声明它的那条 entry 挂载期间存在，往没声明的座位
@@ -965,8 +1013,9 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
     expect(styles.map((one) => one.textContent ?? "").join("\n")).not.toContain("data-side");
   });
 
-  // 契约自检清单里得有它：吃了宿主一条未公开属性，就该有一根探针盯着它还在不在
-  it("契约自检的 DOM 清单里有 [data-side=\"sidebar\"] 这一条", () => {
+  // 契约自检清单里得有这两条：一条是侧栏缝那个未公开的 data 属性，一条是画布搬到
+  // shell.overlay 之后用来量中列矩形的锚点。吃了宿主什么形状，就该有一根探针盯着。
+  it("契约自检的 DOM 清单里有侧栏把手与中列锚点两条", () => {
     const seen: string[] = [];
     const registered = loadBundle("?pane=contract", true, {}, {
       querySelectorAll: (selector: string): unknown[] => {
@@ -994,6 +1043,7 @@ describe("工作台那副皮：--pw-* token 层与 VS Code 风格", () => {
       },
     });
     expect(seen).toContain('[data-side="sidebar"]');
+    expect(seen).toContain('[data-slot="conversation"]');
   });
 
   // 副标题以前挤在标签栏右端一处、整格几个标签共用一份——那句话说的其实只是当前选中那
@@ -1194,6 +1244,56 @@ describe("格子标题栏：两条来源汇到同一块板", () => {
     board.set("t1", "对话 · Hi");
     expect(board.get("t1")).toBe("对话 · Hi");
     board.drop("t1");
+    expect(board.get("t1")).toBe("");
+  });
+
+  // 副标题两格全空那次事故的落点就在这条链上：外壳被整个重挂之后 framesRef 换了一份，
+  // 旧 iframe 报上来的 panes:session-title 一个都认不出来，板上永远是空串。搬到
+  // shell.overlay（root 作用域、不重挂）之后这条链才成立，这里把它钉住。
+  it("原生格报一句 panes:session-title，那一枚标签就带上副标题", () => {
+    const { routeSessionTitle, createTitleBoard, PaneTab } = loadInternals(recordingHostRequire);
+    const board = createTitleBoard(() => {});
+    const winA = { name: "第一格" };
+    const winB = { name: "第二格" };
+    const frames = new Map<string, unknown>([
+      ["t1", winA],
+      ["t2", winB],
+    ]);
+    const message = (source: unknown, title: string, origin = "http://127.0.0.1:0"): unknown => ({
+      origin,
+      source,
+      data: { type: "panes:session-title", title },
+    });
+
+    expect(routeSessionTitle(message(winB, "对话 · 甲"), frames, board, "http://127.0.0.1:0")).toBe("t2");
+    expect(board.get("t2")).toBe("对话 · 甲");
+    expect(board.get("t1")).toBe("");
+
+    // 画出来就是那枚标签里的灰色副标题
+    const tab = PaneTab({
+      icon: "💬",
+      label: "对话",
+      subtitle: board.get("t2"),
+      active: true,
+      onMouseDown: (): void => {},
+      onClose: (): void => {},
+    });
+    const sub = tab.children.find(
+      (one) => (one as { props?: Record<string, unknown> })?.props?.["className"] === "pw-tab-sub",
+    ) as { children: unknown[] } | undefined;
+    expect(sub?.children).toEqual(["对话 · 甲"]);
+
+    // 认不出发方（上一茬外壳留下的 iframe）、跨源、别的消息——一律静默丢掉
+    expect(routeSessionTitle(message({ name: "野窗口" }, "野的"), frames, board, "http://127.0.0.1:0")).toBeNull();
+    expect(routeSessionTitle(message(winA, "跨源", "http://别处"), frames, board, "http://127.0.0.1:0")).toBeNull();
+    expect(
+      routeSessionTitle(
+        { origin: "http://127.0.0.1:0", source: winA, data: { type: "别的消息" } },
+        frames,
+        board,
+        "http://127.0.0.1:0",
+      ),
+    ).toBeNull();
     expect(board.get("t1")).toBe("");
   });
 
