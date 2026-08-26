@@ -277,7 +277,8 @@ CSS 变量不穿透 document 边界——外壳定义在自己 `:root` 上的颜
 | `panes:sidebar-tool` | 侧栏内页的工具钮（**旧版客户端**） | 外壳 | `{ tool: "menu" \| "reset" \| "editor", y?: number }` | 侧栏底部那几枚工具的动作在外壳做。现版 client 不再发这条，外壳仍认——菜单一律画在外壳层，别在窄 iframe 里弹 |
 | `panes:kinds-menu` | 「＋」按钮（**旧版客户端**） | 外壳 | 无 | 同下，老名字，外壳两个都认 |
 | `panes:kinds-modal` | 工作台侧栏格里的「＋」 | 外壳 | 无 | 让外壳在工作台顶层画那个居中模态。**发方不许自己也开一份**：窄 iframe 里叠出来的那个既是空的、又被边界裁着关不掉 |
-| `panes:toast` | 会话列表格 | 外壳 | `{ text: string }` | 让外壳弹一句提示（现在只有「设置请回主页面」一处） |
+| `panes:toast` | 会话列表格 | 外壳 | `{ text: string }` | 让外壳弹一句提示 |
+| `panes:modal` | 会话列表格 | 外壳 | `{ open: boolean }` | 这一格里弹了 / 收了模态对话框（现在只有 DSH 设置面板）。外壳收到 `true` 就把左栏那个 iframe 临时铺满整个窗口——模态是 `position: fixed` + `100vw` 算的，280px 宽的格子里画不开。**只在状态翻转时发** |
 | `panes:session-title` | **每一格**，自制窗格也可以发 | 外壳 | `{ title: string \| null }` | 格子标题栏右侧显示什么。外壳按 `contentWindow` 的引用反查是哪一格发的，跟窗格类型无关 |
 | `panes:current-session` | **只有会话列表格** | 外壳 | `{ sessionId, cwd, title }` | 跟随会话的信号源。外壳记住它、POST 登记进 `/panes/workspaces` 白名单、再广播下面那条。发方要按 `sessionId` + `cwd` 去重，否则会话列表一动就发一条 |
 | `panes:set-workspace` | **外壳** | 所有 iframe（真正听的是文件类第三方窗格） | `{ sessionId, cwd, title }` | 把当前工作区转播下去。新格子加载完（`load` 事件）补发一次，补的是「格子建在信号之后」的时序 |

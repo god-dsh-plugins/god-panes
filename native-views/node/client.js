@@ -78,6 +78,7 @@ window.__ModuleLoader__.load({
       { key: "文本滚动区", selector: "[data-input-scroll]", purpose: "出厂 336px 天花板挂在它身上，顶满要解除" },
       { key: "文本高亮层", selector: "[data-input-backdrop]", purpose: "认出三层叠那一层容器，给它 flex 让内容长得起来" },
       { key: "视图区插槽", selector: "[data-slot]", purpose: "输入框格收掉的就是它。display: contents，自身 rect 恒为 0" },
+      { key: "模态对话框根", selector: '[role="dialog"][aria-modal="true"]', purpose: "会话列表格靠它认出「弹了模态」（设置面板），报给外壳把这一格临时铺满窗口", stateful: true },
     ];
 
     /**
@@ -216,7 +217,8 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @param {{ column: string, hideHeader?: boolean, composerOnly?: boolean }} mode 这一格的取值
+     * @param {{ column: string, hideHeader?: boolean, composerOnly?: boolean,
+     *           sidebarShell?: boolean }} mode 这一格的取值
      * @returns {string} 把其余两列收掉、只留一列铺满的样式
      */
     function paneModeCss(mode) {
@@ -249,6 +251,19 @@ ${keep} {
 ${S["列宽拖拽把手"]} {
   pointer-events: none !important;
   cursor: default !important;
+}
+${
+  mode.sidebarShell === true
+    ? `/* 弹了模态（设置面板）时外壳会把这一格铺满整个窗口，好让那张 800px 的卡片有地方画。
+     但侧栏这一列是 grid-area: only + width: auto，跟着铺满就会变成一条一千多像素宽的
+     侧栏摊在遮罩后面。按它自己那两档钉住：展开 280、收起成轨 56（跟 AppFrame 的
+     SIDEBAR_DEFAULT / SIDEBAR_COLLAPSED 同源）。
+
+     条件写在 body 上用 :has() 认「此刻有没有模态」——没有模态时这两条完全不生效，
+     平时那一格照旧铺满自己的 iframe。 */
+body:has(${S["模态对话框根"]}) ${S["侧栏列"]} { max-width: 280px !important; }
+body:has(${S["模态对话框根"]}) ${S["侧栏列"]}:has(${S["侧栏折叠标记"]}) { max-width: 56px !important; }`
+    : ""
 }
 ${
   mode.hideHeader === true
@@ -616,39 +631,41 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
       );
     }
     /**
-     * 工作台侧栏禁用「设置」。DSH 设置面板是 viewport 固定弹层，在窄 iframe 里会被裁住
-     * （弹不出来）。简单做法：拦截设置按钮点击（capture 冒泡前 preventDefault+stopPropagation），
-     * 挡掉 DSH 打开设置，给外壳发一句提示让用户回主页面去用。
+     * 侧栏格里弹出模态对话框（现在只有 DSH 设置面板）时，喊外壳把这一格**临时铺满窗口**。
+     *
+     * 宿主事实：设置面板是 `.overlay { position: fixed; inset: 0; z-index: 1000 }` 一层
+     * 遮罩加一张 `.panel { width: 800px; max-width: calc(100vw - 48px) }` 的居中卡片，
+     * 渲染在**侧栏格自己那个 document 里**。而侧栏格的 iframe 只有 280px 宽——`fixed`
+     * 铺满的是这个 iframe 的视口，800px 的卡片被 `100vw - 48px` 压成 232px，整张面板
+     * 挤成一条。早先的做法是干脆拦掉设置按钮、提示用户回主页面用，那是绕开不是解决。
+     *
+     * 真正的修法在**外壳**那一侧：iframe 铺满整个窗口，那张卡片就在真实视口里画了。
+     * 这里只当传声筒——盯 DOM 里有没有模态对话框，状态一翻转就报一句。
+     *
+     * 判据用无障碍语义 `[role="dialog"][aria-modal="true"]`，不认 CSS module 类名：
+     * 这两个属性是宿主源码里手写的、`aria-modal` 更是「这是个模态」的定义本身，比
+     * `_overlay` 那种带构建哈希的类名稳得多。代价是它认的是**任何**模态对话框，将来
+     * DSH 在侧栏里弹别的模态也会一并铺满——那正是想要的效果。
+     *
+     * 只在**翻转**时发：DOM 变动通知很密，每次都发的话外壳要反复加删同一个类。
+     *
+     * @param {any} ctx 客户端根上下文
      */
-    function disableSettingsInPane() {
-      const hint = () => {
-        window.parent.postMessage(
-          { type: "panes:toast", text: "设置请回主页面，点左下角模式切换回去" },
-          window.origin,
-        );
+    function watchModalDialog(ctx) {
+      let open = false;
+      const push = () => {
+        const found = document.querySelector(S["模态对话框根"]) !== null;
+        if (found === open) return;
+        open = found;
+        window.parent.postMessage({ type: "panes:modal", open: found }, window.origin);
       };
-      const attach = () => {
-        // 只拦 DSH 自己的「设置」触发器，别误伤「＋ 打开其他服务」——它也标了
-        // aria-haspopup="dialog"（modal 语义，为无障碍加的）。capture 阶段的
-        // preventDefault+stopPropagation 会把那个按钮的 onClick 一并挡住，
-        // 表现为工作台里点「＋」毫无反应（只收到那句「设置请回主页面」的 toast）。
-        const btn = document.querySelector('button[aria-haspopup="dialog"]:not(.panes-add)');
-        if (btn === null || btn.dataset.panesBlocked === "1") return;
-        btn.dataset.panesBlocked = "1";
-        // capture 阶段先于 React 的 onClick（target 冒泡），preventDefault/stopPropagation 能挡住
-        btn.addEventListener(
-          "click",
-          (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            hint();
-          },
-          true,
-        );
-      };
-      attach();
-      const mo = new MutationObserver(attach);
-      mo.observe(document.body, { subtree: true, childList: true });
+      ctx.effect(() => {
+        const observer = new MutationObserver(push);
+        // 模态是整棵子树被插进来 / 摘掉，childList 就够；不必收 attributes
+        observer.observe(document.body, { subtree: true, childList: true });
+        push();
+        return () => observer.disconnect();
+      }, "god-pane-native-views: 盯模态对话框");
     }
 
     /**
@@ -1162,11 +1179,11 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       }
       if (mode.sidebarShell === true) {
         watchSidebarCollapse();
-        // 工作台里的侧栏也走正常 footer（模式切换＋窗格菜单＋设置），跟普通侧栏对齐。
-        // DSH 设置面板（viewport 固定弹层）在窄 iframe 里会被裁住——工作台里直接禁点设置，
-        // 提示回主页面用（简单，不当 hack）。
+        // 工作台里的侧栏走跟普通侧栏一致的 footer（模式切换＋窗格菜单＋设置）。设置
+        // 面板是 fixed 铺满 iframe 视口的模态，280px 宽的格子里会被挤扁——所以盯着它
+        // 出没、喊外壳把这一格临时铺满整个窗口，见 watchModalDialog
         registerFooterBar(ctx, { withAdd: true });
-        disableSettingsInPane();
+        watchModalDialog(ctx);
         // 会话列表格是「跟随会话」的权威信号源：用户在这格点会话，cwd 报给外壳转播
         reportCurrentSession(ctx);
       }

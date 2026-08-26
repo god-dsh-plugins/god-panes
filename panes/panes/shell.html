@@ -43,6 +43,21 @@
       .side-body { flex: 1; min-height: 0; position: relative; }
       .side-body > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 
+      /* 侧栏格里弹了模态（现在只有 DSH 设置面板）时，把这一格临时铺满整个窗口。
+         那张面板是 `position: fixed` + `width: 800px; max-width: calc(100vw - 48px)`，
+         而 fixed 铺满的是**它所在 iframe** 的视口——280px 宽的格子里 100vw 就是 280，
+         800px 的卡片被压成 232px、整张面板挤成一条。让 iframe 铺满窗口，它的 100vw
+         就是真实视口，卡片按 800px 画，一个像素都不用改 DSH。
+
+         z-index 70 高于 .pp-overlay 的 60：设置开着的时候它就该压在最上面。
+         铺满期间 .side 脱离 flex 流，stage 顶上去占满整行——遮罩后面看得见工作台，
+         这是想要的效果。收回时移除这个类，宽度回到 applySideWidth() 那两档。 */
+      .side.is-modal {
+        position: fixed; inset: 0; z-index: 70;
+        width: auto !important; height: auto;
+        border-right: 0;
+      }
+
       .stage { position: relative; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
 
       /* ── 窗格：绝对定位，布局变化只改 style，iframe 因此永不重载 ─── */
@@ -807,6 +822,12 @@
           toast(String(data.text ?? ""), false);
           return;
         }
+        // 侧栏格里弹了模态（设置面板）：把那一格临时铺满整个窗口，好让它那张 800px
+        // 的居中卡片有地方画。见 .side.is-modal 那段注释
+        if (data.type === "panes:modal") {
+          setSideModal(data.open === true);
+          return;
+        }
         // 会话列表格报「当前会话」：记住、登记服务端白名单、广播给所有自制窗格。
         // 这是「跟随会话」的信号源，见 queueFrameLoad 上方那段注释
         if (data.type === "panes:current-session") {
@@ -921,6 +942,17 @@
         render();
       }
       window.panesSetSideCollapsed = setSideCollapsed;
+
+      /**
+       * 侧栏格铺满 / 收回。铺满期间 `.side` 是 `position: fixed; inset: 0`，脱离 flex
+       * 流——stage 因此顶上去占满整行，遮罩后面看得见工作台，这是想要的效果。
+       *
+       * 收回只要移除类：宽度是 `applySideWidth()` 写在 style 上的内联值，一直都在。
+       * 布局要重算一遍（stage 的宽度变了），交给 stage 那个 ResizeObserver 自动做。
+       */
+      function setSideModal(open) {
+        side.classList.toggle("is-modal", open);
+      }
 
       function toast(text, bad) {
         const el = document.createElement("div");

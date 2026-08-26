@@ -636,6 +636,52 @@ describe("client bundle", () => {
     expect(setCalls).toEqual([]);
   });
 
+  // DSH 设置面板是 fixed 铺满 + 800px 居中卡片，渲染在侧栏格自己那个 document 里；
+  // 280px 宽的 iframe 里 100vw 就是 280，卡片被 max-width: calc(100vw - 48px) 压成
+  // 232px、整张面板挤成一条。修法在外壳那边（把这一格临时铺满窗口），这一侧只报状态。
+  it("侧栏格弹了模态就喊外壳铺满，收了再喊收回，状态不翻转不重发", () => {
+    const wired = wiredWindow();
+    const box = { present: false };
+    const observed: Observed[] = [];
+    const registered = loadBundle(
+      "?pane=sidebar",
+      false,
+      wired.extra,
+      {
+        // 只有模态那条选择器给东西，其余一律 null——侧栏折叠那条盯守因此早早返回，
+        // 不会跟这条用例抢戏
+        querySelector: (selector: string): unknown =>
+          selector === '[role="dialog"][aria-modal="true"]' && box.present ? { tag: "div" } : null,
+      },
+      observed,
+    );
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    const spy = sessionCtx({ ids: [], byId: {}, current: null, phase: "ready" });
+    (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
+    const modals = (): Record<string, unknown>[] =>
+      wired.posted.filter((one) => one["type"] === "panes:modal");
+
+    // 起手没有模态：一条都不发（别拿一句 open:false 去打扰外壳）
+    expect(modals()).toEqual([]);
+    // 模态是整棵子树进出，childList 就够——不必收 attributes
+    const watch = observed.at(-1);
+    expect(watch?.options).toEqual({ subtree: true, childList: true });
+
+    box.present = true;
+    watch?.fire();
+    expect(modals()).toEqual([{ type: "panes:modal", open: true }]);
+
+    // DOM 又动了两次但模态还在——不重发
+    watch?.fire();
+    watch?.fire();
+    expect(modals().length).toBe(1);
+
+    box.present = false;
+    watch?.fire();
+    expect(modals().length).toBe(2);
+    expect(modals()[1]?.["open"]).toBe(false);
+  });
+
   // 视图选择是**按会话存的**（ui-conversation 那个 session scope 的 chat store 里一个
   // view 字段）。启动时选一次只管住当时连上的那个会话——实测从 A3 切到 A1 后轨迹格
   // 显示的是对话内容，切回 A3 又是轨迹。所以那一格挂个常驻的盯守：页签一旦不是选中态

@@ -217,6 +217,36 @@ apply 期，整个 client 插件不加载，那一格只剩一句 "Failed to loa
 
 早先的版本把侧栏当成工作台的一列自己管宽度、自己 toggle，手感完全不对。
 
+### 设置弹窗怎么弹：让这一格临时铺满窗口
+
+DSH 设置面板（`ui-settings-general` 的 `SettingsRoot`）是一层
+`.overlay { position: fixed; inset: 0; z-index: 1000 }` 遮罩加一张
+`.panel { width: 800px; max-width: calc(100vw - 48px) }` 的居中卡片，标了
+`role="dialog" aria-modal="true"`，**渲染在会话列表格自己那个 document 里**。
+
+坑在 `fixed` 与 `100vw` 都是**相对 iframe 的视口**算的：那一格只有 280px 宽，于是
+`100vw - 48px` = 232px，800px 的卡片被压成 232px，整张设置面板挤成一条。早先的做法是
+干脆拦掉设置按钮、提示「回主页面用」——那是绕开，不是修。
+
+现在的修法**一个字都不动 DSH**：让那个 iframe 临时铺满整个窗口，它的视口就是真实视口，
+卡片按 800px 画。链路两段：
+
+1. 侧栏格 `watchModalDialog` 盯 DOM 里有没有 `[role="dialog"][aria-modal="true"]`，
+   状态一翻转就 `postMessage({ type: "panes:modal", open })` 给外壳（只在翻转时发，
+   DOM 变动通知太密）
+2. 外壳收到 `open: true` 就给左栏加 `.is-modal`（`position: fixed; inset: 0; z-index: 70`，
+   高于「＋」弹窗那层 60），`false` 移除、宽度回到那两档
+
+判据用无障碍语义而不是 CSS module 类名：`role` / `aria-modal` 是宿主源码里手写的，
+`aria-modal="true"` 更是「这是个模态」的定义本身，比 `_overlay` 那种带构建哈希的类名
+稳得多。代价是它认的是**任何**模态对话框——将来 DSH 在侧栏里弹别的模态也会一并铺满,
+那正是想要的效果。
+
+**铺满期间要把侧栏那一列钉住。** 那一列是 `grid-area: only` + `width: auto`，跟着铺满
+就变成一条一千多像素宽的侧栏摊在遮罩后面。所以 `paneModeCss` 的 sidebar 分支加了两条
+`body:has([role="dialog"][aria-modal="true"])` 前缀的规则，把列宽钉回它自己那两档
+（展开 280 / 收起成轨 56）；没有模态时这两条完全不生效。
+
 ## 门口：普通↔panes 模式切换 +（只在工作台里的）「＋」
 
 侧栏底部走 `sidebar.footer.action`——list 座、加法语义，不替换任何东西。侧栏**上部没有
