@@ -1,24 +1,81 @@
-# 外壳：一块能分屏排列的画布
+# 外壳：长在 DSH 中间列里的一块画布
 
-`/panes` 那一页。它做三件事：按一棵布局树把格子摆到画布上、管每个格子里那个 iframe、
-收各格 postMessage 报上来的东西。**它一种窗格都不提供**，也不认识任何具体窗格 id——
-那是 `custom-pane` 篇的主题。
+工作台那一页。它做四件事：按一棵布局树把格子摆到画布上、管每格里装的东西（iframe 或
+React 组件）、把当前会话的 cwd 转播给静态页形态的窗格、画分割线与「＋」弹窗。**它一种
+窗格都不提供**，也不认识任何具体窗格 id——那是 `custom-pane` 与 `pane-views` 两篇的主题。
+
+## v2：外壳搬进了 runtime
+
+v1 的外壳是一张门外的静态页（`/panes` → `shell.html`），左栏塞一个装着原生侧栏的 iframe。
+**v2 把它整个搬进了 DSH runtime**：
+
+```text
+/panes  →  302  →  /?pane=workbench           一个 DSH 页面
+├─ 左列   DSH 原生侧栏本体（折叠、设置、会话列表全原生；不再镜像）
+├─ 中列   我们接管 conversation 座（single、session-maybe、priority -1）：整列就是 stage
+│         ├─ 布局树 / 分割线 / 标签栏 / 「＋」弹窗 / 幽灵 / toast —— React + primitives
+│         ├─ 原生视图格：<iframe src="/?pane=chat|trajectory|composer|details|full|contract">
+│         └─ 组件形态格：直接渲染第三方注册的 React 组件，零 iframe
+└─ 右列   宿主详情列保持关闭
+```
+
+代码住 `native-views/node/client.js`（不是 panes 包）——它是本仓唯一吃宿主界面的地方，
+外壳既然要吃宿主的 React、primitives、slot 座，就该跟那些依赖住在一起。
+
+**为什么值得搬。** 门外的静态页永远拿不到宿主共享进模块表的那批平台模块（见
+`pane-views.md`「为什么会有这第二种形态」），于是弹窗、按钮、配色只能自己再画一套，明暗
+主题各对一遍；而左栏那个侧栏 iframe 要一整套传声筒才能装得像（折叠状态每 800ms 重报、
+设置弹模态时把那一格临时铺满窗口、当前会话上报）。搬进 runtime 之后**这三样一起消失**
+——左边就是原生侧栏本体。
+
+## 为什么是 `conversation` 座，不是 `shell.overlay`
+
+AppFrame 是一条**让步链求解器**：sidebar / center / details 在同一条水平轴上瓜分视口宽度。
+接管 `conversation` 就是接管中间那一列——尺寸由求解器给，侧栏一折叠 stage 自动被推挤开，
+**一个坐标都不用量**。走 `shell.overlay` 的话就得自己量 `_sidebarCol` 的宽度、自己跟随
+折叠，那正是 v1 的老路。
+
+代价是要守 slot-probe 记下的三条硬规则（正本在 god-slot-probe 仓的 README）：
+
+1. **`priority` 必须更小**（我们给 `-1`）。同优先级重复注册直接抛
+   `single slot "conversation" already has a registration at priority 0 — register at a
+   different priority to shadow it (lowest renders)`，而这个抛错发生在 apply 期——整页
+   只剩一句 "Failed to load plugins"
+2. **撑满不撑破**：`width/height: 100%` + `box-sizing: border-box` +
+   `min-width/min-height: 0` + **`contain: layout paint`**。最后一条是保命的：AppFrame 按
+   占用者的尺寸解列宽，内容尺寸能反过来影响列宽时求解会震荡到**渲染进程卡死**——页面
+   完全无响应，只能刷新。中间列的宽度本身就是让步求解的结果，非有它不可。
+   **绝不 `position: absolute` / `fixed` 铺满**——那样就脱离了让步链，侧栏一折叠坐标就
+   对不上
+3. **父座连坐**：占掉 `conversation` 等于端掉 ui-conversation 声明的输入 / 会话体 / hero
+   那几个子座。工作台一个都不需要，所以我们**也不重新声明**——声明了就得管
+
+还要用 `ctx.slots.inject("conversation", () => ctx.slots.register(…))` 包一层：座位只在
+声明它的那条 entry 挂载期间存在，往没声明的座位注册是当场抛错；`inject` 会等它活过来
+再跑，owner 重挂载时还会重跑一遍。
 
 ## iframe 永不换 DOM 父节点
 
-这是外壳所有布局手法的出发点：**换父节点会让 iframe 整个重新加载**（HTML 规范如此，
-`appendChild` 直接搬也一样）。所以
+这是外壳所有布局手法的出发点：**换 DOM 位置会让 iframe 整个重新加载**（HTML 规范如此，
+同一个父节点内 `insertBefore` 挪一下也算）。页面里的滚动位置、没提交的输入、展开的树
+全没了。
 
-- 格子（`.pane`）与 iframe 的包装（`.tab-wrap`）是**平级**的，都挂在 `#stage` 下
-- `frameEls` 按 **tabId** 全局登记，不按格子分组
-- 布局变化只改 `style` 的坐标，不动 DOM 结构
+v1 靠「iframe 的包装跟格子平级、都挂在 stage 下，布局变化只改 style 坐标」保证这件事。
+v2 换成 React 之后多了一条**新的失手方式**：
 
-把标签从一格拖到另一格，它的 wrap 从生到死都在 stage 下同一个位置，变的只是 `place()`
-给的坐标——于是移动窗格不重载，跟拖分割线一个待遇。
+> **React 按 key 复用节点，但 key 的顺序变了它会 `insertBefore` 把 DOM 节点搬位置。**
 
-**这条规矩会被一个不起眼的写法悄悄破坏：换掉标签的 id。** id 是 `frameEls` 的钥匙，
-新 id 就意味着「找不到那个 wrap、造一个新的」，效果跟换父节点一样糟。下一节那条 bug
-就是这么来的。
+所以内容层（`.pw-layer`，全部 iframe 与组件容器的唯一父节点）的孩子按 **`orderTabs`** 排
+——「第一次见到的先后」，跟布局树里的位置无关：
+
+- 新标签**追加在末尾**（哪怕它在树里被拆到了最左边）
+- 关掉的标签**就地删除**，活着的相对次序不变
+
+两种改动都不会让还活着的节点换位置。格子的框、标签栏、分割线不受这条约束（里面没有
+iframe），它们照着布局树的顺序画。
+
+**这条规矩还会被一个不起眼的写法悄悄破坏：换掉标签的 `id`。** id 是 key，新 id 就意味着
+「旧的卸掉、新的挂上」，效果跟搬家一样糟。下一节那条 bug 就是这么来的。
 
 ## 布局树与它的算法
 
@@ -29,18 +86,17 @@ leaf : { id, type: "leaf", tabs: [{ id, kind }], active: <tabId> }
 split: { id, type: "split", dir: "row" | "col", ratio, a, b }
 ```
 
-改动这棵树的算法**全部住 `panes/layout.js`**，一个 ES module，零 DOM 依赖，外壳
-`import` 它（路由 `/panes/layout.js`，content-type 必须是 JS——浏览器对 `type="module"`
-的 MIME 是严格的，给错了整个外壳脚本一行都不执行）。
+改动这棵树的算法**全部住 `panes/panes/layout.js`**，一个 ES module、零 DOM 依赖，由
+`/panes/layout.js` 发出来。外壳（在 native-views 包里）**动态 `import()` 它**——两个包
+之间只有 HTTP 相遇，跟 `/panes/kinds`、`/panes/workspaces` 是同一条边界。
 
-抽出来的理由只有一个：**那是外壳里唯一一段「错了会静默把用户布局搞坏」的代码**。分割
-与拖拽的 bug 不报错、不白屏，只是格子多了一个或少了一个，混在 shell.html 那一大坨里
-一条测试都挂不上去。现在判据全落在「几个叶子、每个标签 id 出现几次、标签对象是不是
-同一个」上，见 `panes/tests/layout.test.ts`。
+抽出来、且不抄第二份的理由只有一个：**那是外壳里唯一一段「错了会静默把用户布局搞坏」的
+代码**。分割与拖拽的 bug 不报错、不白屏，只是格子多了一个或少了一个。判据全落在「几个
+叶子、每个标签 id 出现几次、标签对象是不是同一个」上，见 `panes/tests/layout.test.ts`。
 
-因此 shell.html 那段脚本是 `type="module"`：模块作用域下 `const` / `function` 不再自动
-变成 window 上的全局，**要跨 document 边界给别人用的必须显式挂**。现在只有一个
-`window.panesSetSideCollapsed`（侧栏格同步调它换宽度，见下）。
+`/panes/layout.js` 这条路由的 **content-type 必须是 JS**：浏览器对 ES module 的 MIME 是
+严格的，给错了外壳拿不到布局算法、整个 stage 画不出来（那时 stage 会画一句「布局算法拉
+不到」，别对着空白猜）。
 
 两条贯穿全篇的约定：
 
@@ -78,25 +134,143 @@ split: { id, type: "split", dir: "row" | "col", ratio, a, b }
 
 `removeTab` 只剩「点 ×」一个用户：关标签、关空了连格子一起摘。移动一律走 `dropInto`。
 
-## 菜单一律画在外壳层
+## 格子里装什么：三类内容
 
-侧栏那一格只有 280px 宽，任何弹层在里面都会被 iframe 边界裁掉。所以格子里的按钮**只发
-信号**、不画界面：`panes:kinds-modal`（「＋」窗格登记处）、`panes:sidebar-tool`（旧版
-客户端的工具排），外壳收到之后在 `/panes` 顶层画。消息全表见 `custom-pane` 篇。
+| 类别 | 判据 | 装法 |
+|---|---|---|
+| 组件形态 | 合并后的清单里有 `component` | 直接渲染，props 见 `pane-views.md` |
+| 静态页形态 / 原生视图 | 只有 `src` | `<iframe>`，串行加载 |
+| 不在了 | 两样都没有（插件下线了） | 一句「窗格『x』不在了」的占位 |
 
-**唯一的例外是 DSH 设置面板**——它不是我们画的，是宿主在那一格自己的 document 里渲染的
-模态。那条走反方向：格子报 `panes:modal { open }`，外壳把左栏那个 iframe 临时铺满整个
-窗口（`.side.is-modal`），让它的 `100vw` 变成真实视口，那张 800px 的卡片就画得开了。
-来龙去脉见 `docs/native-views/pane-mode.md` 的「设置弹窗怎么弹」。
+清单是**两份合并**出来的：`/panes/kinds`（静态页形态）+ `paneViews.list()`（组件形态）。
+**同 `id` 时组件形态赢**，但位置留在原处——菜单顺序不该因为一个插件晚注册就跳动。
 
-## 左栏归 DSH 自己管
+**不在了的那一格不能悄悄回落成别的窗格**：那会让人保存好的布局无声变样、还以为是自己
+记错了。格子留在原地，插件回来刷新一下就复原。
 
-折叠与展开一概不覆盖，外壳只跟着换宽度（56 / 280 两档定值，不给拖）。侧栏格盯着
-SidebarRoot 上那个 `_collapsed` 类，状态一变就同步调 `window.panesSetSideCollapsed`
-（同源直接调，宽度与内容同帧改完，不闪），postMessage 那条是兜底与自愈。
+### iframe 还有存在的必要吗
 
-## iframe 串行加载
+有，而且短期内换不掉：`conversation.view` 是一个**视图环**，一个 runtime 一次只渲染选中
+的那一个 view（`renderSlot(…, { only: 当前 id })`）。想同屏并排看对话与轨迹，只能各给
+一份 runtime——那就是一个 iframe。所以「对话 / 轨迹 / 输入框 / 工具详情 / 完整界面 /
+契约自检」这六种仍是 iframe，第三方的星轨与图则已经可以是组件了。
+
+### iframe 串行加载
 
 几格同时启动会把后端挤住（实测三格并发时会话历史直接报 `signal timed out`），所以
 iframe 排队一个个来，靠 `load` 事件推进、8 秒兜底。这也是接入规范里「`load` 必须能触发」
 那一条的来历。
+
+**`src` 只在挂载那一次落**，之后再怎么重渲染都不碰它——改 `src` 就是重新加载。所以
+`src` 刻意不交给 React 当 prop，落它的是一段 `useEffect(…, [])`。
+
+### 实例指纹：iframe 的缓存钥匙
+
+DSH 主页**一个缓存头都不带**，浏览器于是按启发式缓存了它。实例一重启，启动图里那批模块
+rev 全换一遍，而 iframe 的地址 `/?pane=chat` 一个字没变——浏览器直接给缓存里的旧 HTML，
+前端拿着一张过期的模块清单去 import，永远停在 "Loading plugins…"，或者报
+"failed to import loader entry <旧 rev>"。
+
+拿实例自己的 `moduleLoadedAt`（`/panes/probe`）当钥匙拼进 `?v=`：重启了它就变、iframe 地址
+跟着变、绕开缓存；没重启则地址稳定，bundle 照旧走缓存，不会每次刷新都重下几十 MB。
+
+## 跟随会话：stage 自己就在 runtime 里
+
+v1 的链路是「会话列表格 `postMessage` 报当前会话 → 外壳登记白名单 → 广播给所有 iframe」。
+v2 的 stage 长在 runtime 里，**直接从 `useSessions` 读**同一份快照，中间那条上报消息整条
+退役（`panes:current-session` 没有发方了）。
+
+现在只剩两条：
+
+| 收方 | 通道 | 载荷 |
+|---|---|---|
+| **原生视图格** | `localStorage['dsh.sessions.current']` + `storage` 事件 | 会话 id（或子代理地址） |
+| **静态页形态的第三方窗格** | stage `postMessage` 转播 | cwd（文件夹） |
+
+组件形态**两条都不走**——它的 `cwd` 是 props，stage 一 setState 就到位。
+
+转播那条要**先 POST 登记白名单再广播**：静态页拿 cwd 去请求自己的服务端路由，那边要查
+白名单。登记是异步的、不等回执，请求侧还有 realpath 与白名单两道兜底。
+
+**去重按 `sessionId + cwd`**：会话列表任何一点动静都会让 stage 重渲染（标题变了、某个
+会话在跑、子代理目录刷新…），不挡一下就是十几秒 POST 二十几次。
+
+新格子 `load` 完**补发一次**——补的是「格子建在信号之后」的时序，不是碰运气：静态页的
+脚本先于 `load` 事件注册好监听，此刻补发一定收得到。
+
+## 格子标题栏右侧那句话
+
+页头在原生格里被裁掉了（格子自己的标签已经写了类型），不报一句就看不出它连在哪个会话上。
+两条来源汇到同一块标题板：
+
+- **原生格**：`postMessage({ type: "panes:session-title", title })`，stage 按 `contentWindow`
+  的引用反查是哪一格发的
+- **组件形态格**：调 props 里的可选 `onTitle(text)`
+
+`sink(tabId)` **同一个 tabId 恒返回同一个函数**：组件把 `onTitle` 写进 `useEffect` 的
+依赖表是天经地义的，每渲染一次换一个新函数会让人家反复重跑副作用。值没变不触发重渲染。
+
+## 「＋」就在 stage 上
+
+v1 的「＋」在侧栏那个 280px 宽的 iframe 里，弹窗会被边界裁住，所以按钮只发一条
+`panes:kinds-modal`、弹窗归门外的外壳画。**v2 这一整套没有了**：stage 就在中间列里，
+「＋」直接摆在每个格子标签栏的右端——离要放窗格的地方最近，也不必再绕一趟 postMessage。
+
+弹窗用宿主的 `Modal`、列表项用 `Button`（`hostRequire` 拿不到时降级成自己画的一层遮罩，
+契约自检格能看出是哪种情形）。点开那一刻**顺手重拉一次 `/panes/kinds`**——那正是人要看
+「有哪些窗格」的时刻，实例跑着的时候 attach 进来的插件不刷新页面也看得见。
+
+选完进**放置模式**：幽灵跟随鼠标、经过哪一格就高亮那半边，按一下落定，Esc 取消。落点用
+按下那一刻的坐标现算，不吃移动时存下来的那份——直接点（没先划过去）时那份还是空的，
+会白按一下没反应。
+
+## 布局存档
+
+键是 `god-dsh-panes:layout:v2`，整值 `{ seed, tree }`。
+
+**换成 v2 是刻意的**：树的形状跟 v1 一样，但 v1 的存档里可能躺着 `sidebar` 那种已经删掉
+的窗格；沿用同一把钥匙的话，升级后第一眼看到的是一格「窗格不在了」的占位——不如干净地
+从默认布局起步。旧存档留在 localStorage 里，不删也不读。
+
+坏数据一律当没有——不该把工作台钉死在白屏上。
+
+## 左栏归 DSH 自己管（这回是真的）
+
+v1 那一节讲的是「外壳跟着换宽度、侧栏格报折叠状态」。v2 里这些**一行代码都没有了**：
+左列就是 AppFrame 自己的 `sidebar` 座，折叠、设置弹窗、会话列表全是宿主在画。我们往
+`sidebar.footer.action` 里塞的只有一枚模式切换钮。
+
+## 门口：普通界面 ↔ 工作台
+
+侧栏底部走 `sidebar.footer.action`——list 座、加法语义，不替换任何东西。侧栏**上部没有
+可注册的座位**（ui-sidebar 只声明 workspaces / settings / footer.action 三个，前两个还是
+single、占了就把工作区树或设置入口顶掉），所以入口只能落在底部、跟齿轮同一排。
+
+两种页面挂的是**同一枚钮**，方向由 `toggleMode` 按 `?pane=` 现判：裸页面去
+`/?pane=workbench`，工作台回 `/`。收起成 56px 轨时收成 16×16 图标。
+
+**两边都不给「＋」。** 普通界面那里已经有更短的路：第三方业务窗格（星轨 / 图 / files…）
+由 `registerNativeViews` 挂成了「对话 / 轨迹」旁边的原生视图页签，点页签直接切；工作台
+的「＋」在 stage 上。
+
+## 要碰宿主服务，必须在 inject 里声明
+
+客户端 cordis 对未声明的服务是**抛错**、不是给 undefined：
+
+```text
+cannot get property "workspaces" without inject
+```
+
+本包整插件级 `inject` 三个：`slots` / `sessions` / `layout`。
+
+**`paneViews` 刻意不在里面**：整插件级 `inject` 是**等待语义**，panes 的 client 半没起来
+（没装、版本旧、attach 顺序在后）时整个 fiber 会静默 PENDING，连对话 / 轨迹那几格的裁切
+都不生效——为一个「有更好，没有也能用」的服务赔上全部能力，不划算。局部
+`ctx.inject(["paneViews"], …)` 的语义正好：服务缺席时那段回调根本不跑，组件形态窗格只是
+不出现。
+
+## 座位学在哪
+
+哪些座位能注册、什么相位下在场、single 座的遮蔽规则这些，正本在 god-slot-probe 仓的
+README——那是它的产出。本包用到两个：`sidebar.footer.action`（加法）与 `conversation`
+（接管）。

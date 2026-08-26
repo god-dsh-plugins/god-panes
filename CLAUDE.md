@@ -9,17 +9,25 @@
 住一个 npm 工作区成员目录。一个仓一条历史，写文档与改代码是同一批提交。
 
 ```
-panes/          god-dsh-panes            panes 服务：画布/外壳(shell.html)/窗格登记/
-                                         /panes/workspaces 白名单/theme.css——一个 apply 提供
-                                         panes 服务 + 自带 probe 路由
-native-views/   god-pane-native-views    原生窗格 + 原生业务页签（消费方，走 panes 服务名）
-                                         （吃 DSH 界面契约那 24 条）
+panes/          god-dsh-panes            窗格工作台的底座。两半：
+                                         · Node 半——panes 服务（静态页形态窗格登记 +
+                                           /panes/workspaces 白名单）、probe、theme.css、
+                                           布局算法模块 /panes/layout.js、/panes 302
+                                         · 浏览器半——paneViews 服务（组件形态窗格登记处）
+native-views/   god-pane-native-views    两件事：
+                                         · 把 DSH 界面裁成一块块的原生窗格（?pane=chat…）
+                                           + 普通界面的第三方业务页签（吃宿主界面契约）
+                                         · **工作台外壳本体**（?pane=workbench，接管
+                                           conversation 座）——v1 那张门外静态页已退役
 ```
 
-- 两成员对 base **零 npm 依赖**；panes 服务自己 provide，native-views 走 cordis 服务名 `panes` 相遇。
-- 其它窗格插件（god-pane-files / god-pane-git / god-flow 的星轨图）是**独立仓**，运行期靠 `panes`
-  服务名相遇——它们 attach 时本仓的 `panes` 成员必须在场。
-- 接入规范正本住本仓 `docs/base/`（custom-pane 篇），窗格模式契约住 `docs/native-views/`。
+- 两成员对 base **零 npm 依赖**；panes 两半各自 provide，native-views 走 cordis 服务名
+  `panes` / `paneViews` 与 HTTP（`/panes/layout.js` 等）相遇。
+- 其它窗格插件（god-pane-files / god-pane-git / god-flow 的星轨图）是**独立仓**，运行期靠
+  `panes`（静态页形态）或 `paneViews`（组件形态）服务名相遇——它们 attach 时本仓对应的
+  那一半必须在场。
+- 接入规范正本住本仓 `docs/base/`：静态页形态看 custom-pane 篇、组件形态看 pane-views 篇；
+  窗格模式契约住 `docs/native-views/`。
 
 - stable 线：`../stable/god-panes`（整仓 worktree，钉在 tag 上，**只许 git 动**）
 - 沙箱实例：`god-dshw status` 查端口与状态
@@ -30,9 +38,10 @@ native-views/   god-pane-native-views    原生窗格 + 原生业务页签（消
 
 | 文档 | 什么时候必读 |
 |---|---|
-| `docs/base/custom-pane.md` | 给插件加窗格、或改 `panes:*` 消息之前（接入规范正本） |
-| `docs/base/pane-shell.md` | 改外壳内部（布局树/拖拽落定/iframe 管理/左栏）之前 |
-| `docs/native-views/` | 改 native-views 成员内部（窗格模式怎么裁、吃了 DSH 界面哪些形状）之前 |
+| `docs/base/custom-pane.md` | 给插件加**静态页形态**窗格、或改 `panes:*` 消息之前（接入规范正本） |
+| `docs/base/pane-views.md` | 给插件加**组件形态**窗格、或改 `paneViews` 服务面 / 组件 props 之前 |
+| `docs/base/pane-shell.md` | 改外壳内部（接管 conversation 座/布局树/拖拽落定/内容层 key 顺序/存档）之前 |
+| `docs/native-views/` | 改 native-views 的**裁切**那半（窗格模式怎么裁、吃了 DSH 界面哪些形状）之前 |
 
 ## 门禁
 

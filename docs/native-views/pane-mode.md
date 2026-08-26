@@ -1,9 +1,9 @@
 # 窗格模式：把一整个 DSH 界面裁成一块
 
-外壳把 `/?pane=<kind>` 交给每个 iframe，client 半（`node/client.js`）读到之后动手裁。
+工作台把 `/?pane=<kind>` 交给每个 iframe，client 半（`node/client.js`）读到之后动手裁。
 **没有 `?pane=` 参数就什么都不做**——直接开 `/` 的人完全不受影响。
 
-## 七种类型
+## 六种类型
 
 | kind | 留哪一列 | 额外动作 |
 |---|---|---|
@@ -11,9 +11,37 @@
 | `trajectory` | center | 收页头、**收输入框**、选视图页签 1 |
 | `composer` | center | 收页头，**只留输入框**、压成贴边形态（视图区收掉） |
 | `details` | details | 喊 `layout.openDetails()` |
-| `sidebar` | sidebar | 上报折叠状态、塞工作台按钮、上报当前会话 |
-| `contract` | —— | **不裁**，在完整界面上逐条验宿主契约（见 host-contract 篇） |
+| `contract` | —— | **不裁**，在完整界面上逐条验宿主契约（见「契约自检格验四样」节） |
 | `full` | —— | 表里没有，一概不裁，就是完整界面 |
+
+## `workbench` 不是一种窗格
+
+`?pane=workbench` 走的是 `apply` 里**单独那条分支**，不进 `PANE_MODES`、不进 Node 半的
+`KINDS`、不 `panes.register`。它是**工作台本体**：接管宿主的 `conversation` 座，整个中间
+列变成 stage。混进那张表的话 `paneModeCss` 会去裁列、`installPaneMode` 会去挂跟随会话
+——都是反的；进了 `KINDS` 更荒唐：那意味着可以把工作台拖进工作台自己的一格里。
+
+外壳这一侧的全部细节（接管座位的三条硬规则、内容层的 key 只增不动、两种形态怎么合并、
+「＋」与放置模式、存档）住 `docs/base/pane-shell.md`。这一篇只管「裁」。
+
+## `sidebar` 那一种退役了
+
+v1 的外壳是门外的静态页，左栏只能塞一个装着原生侧栏的 iframe——于是要一整套传声筒才能
+装得像：
+
+- `watchSidebarCollapse`：盯 `_collapsed` 类，每 800ms 无条件重报一次，外壳照着换那一列
+  的宽度（56 / 280 两档）
+- `watchModalDialog`：设置面板是 `position: fixed` + `100vw` 算的，280px 宽的 iframe 里
+  那张 800px 的卡片被压成一条，所以盯着模态出没、喊外壳把这一格临时铺满整个窗口
+- `reportCurrentSession`：会话列表格是「当前会话」的权威信号源，把 cwd 报给外壳转播
+
+**v2 里这三样一起没有了。** stage 就长在 AppFrame 的中间列里，左边**就是**原生侧栏本体：
+折叠、设置弹窗、会话列表全是宿主自己在画，宽度归让步链求解器；当前会话 stage 自己从
+`useSessions` 读。所以 `PANE_MODES.sidebar`、Node 半 `KINDS` 里那一项、连同 `slot: "side"`
+这个字段的唯一用户，一并退役。
+
+留下的结论（那些坑跟代码在不在无关，谁要在 iframe 里装 DSH 界面都会撞上）见本篇末尾
+「一个 iframe 边界的硬限制」与 pane-shell 篇。
 
 **输入框只在 `composer` 那一格里出现。** 每格都挂一个编辑器纯属重复——一个工作台开四五个
 内容格就有四五个输入框，而它们发的是同一个会话。内容格收掉编辑器座（`[data-composer-seat]`，
@@ -90,8 +118,9 @@ host-contract 篇。
 选择器是 **`header[class*="_header"]`**：那是 `<header>` 标签不是 div，写成
 `div[class*="_header"]` 一个都匹配不上。
 
-页头收掉之后就看不出在哪个会话里了，所以每格用 `postMessage` 把 `displayTitle` 报给外壳，
-标题栏显示成「对话 · Hi」。
+页头收掉之后就看不出在哪个会话里了，所以每格用 `postMessage` 把 `displayTitle` 报给 stage
+（`panes:session-title`），标题栏显示成「对话 · Hi」。组件形态窗格走的是 props 里那个可选的
+`onTitle`，落点是同一块标题板——见 `docs/base/pane-views.md`。
 
 ### 2. 得把这一格拽到有内容的会话上
 
@@ -157,20 +186,21 @@ apply 期，整个 client 插件不加载，那一格只剩一句 "Failed to loa
 ## 跟随会话：两条链，别搞混
 
 「左边点到哪个会话，右边几格跟着切」这件事有**两条完全不同的链**，收方不同、载荷不同、
-连通道都不同。混着看会得出「外壳广播一下不就完了」这种错结论——外壳广播的是 cwd，
-原生格要的是会话 id，而且外壳根本没有替某一格选会话的接口。
+连通道都不同。混着看会得出「stage 广播一下不就完了」这种错结论——stage 广播的是 cwd，
+原生格要的是会话 id，而且 stage 根本没有替某一格选会话的接口。
 
 | | 收方 | 通道 | 载荷 |
 |---|---|---|---|
 | **原生格** | 对话 / 轨迹 / 输入框 / 工具详情…（本包裁出来的） | `localStorage` + `storage` 事件 | 会话 id（或子代理地址） |
-| **第三方窗格** | files / git / 星轨 / 图（自制页面） | 外壳转播 postMessage | cwd（文件夹） |
+| **静态页形态的第三方窗格** | files / git（自制页面） | stage 转播 postMessage | cwd（文件夹） |
+| **组件形态窗格** | 星轨 / 图（React 组件） | **props**，不走消息 | cwd（文件夹） |
 
 ### 原生格：盯 `localStorage['dsh.sessions.current']`
 
 宿主把「当前会话选择」整值 JSON 持久化在这个键上，形如 `{"sessionId":"session-…"}`；
 当前是子代理会话时多一个 `subagentAddress`（`{ parentSessionId, childSessionId, mode }`）。
-工作台里每一格都是同源 iframe，**共享同一份 localStorage**——会话列表格里点一下会话，
-宿主写这个键，别的格子的 window 就收到 `storage` 事件。
+工作台里每一格都是同源 iframe，**共享同一份 localStorage**——左边原生侧栏里点一下会话，
+宿主写这个键，各格的 window 就收到 `storage` 事件。
 
 于是原生格这一侧只有一条规则：`storage` 事件的 `key` 是它，就照着新值切。带
 `subagentAddress` 的走 `ctx.sessions.openSubagent(address)`——子代理会话只能靠「父 + 子」
@@ -181,8 +211,7 @@ apply 期，整个 client 插件不加载，那一格只剩一句 "Failed to loa
 
 两条 `storage` 事件自带的性质正好帮了忙，不必自己防：
 
-- **只在别的 window 上触发**——写这个键的那一格自己收不到，不会自己跟自己打转。所以
-  会话列表格也照挂这个监听，无害
+- **只在别的 window 上触发**——写这个键的那一格自己收不到，不会自己跟自己打转
 - **写入同值不触发**——宿主重复写同一个选择不会激起一轮切换
 
 监听走 `ctx.effect` 注册，插件卸载 / 热重载时跟着摘掉，否则新旧两份一起响应同一个事件。
@@ -190,94 +219,65 @@ apply 期，整个 client 插件不加载，那一格只剩一句 "Failed to loa
 **不裁的那两种不挂**：`contract` 自检要在一个稳定的 DOM 上逐条验形状，中途换会话只会把
 它搅乱；`full` 本来就是完整界面、有自己的会话列表可点。
 
-### 第三方窗格：外壳转播 cwd
+### 第三方窗格：stage 转播 cwd
 
-会话列表格（`?pane=sidebar`）把 `{ sessionId, cwd, title }` 报给外壳
-（`panes:current-session`），外壳登记服务端白名单后广播 `panes:set-workspace`。第三方
-窗格不在 DSH runtime 里、没有 `ctx.sessions` 可用，这份转播是它们唯一能拿到「当前文件夹」
-的通道。消费方那一侧的规范在 `docs/base/custom-pane.md`。
+v1 里这份信号来自「会话列表格」（`?pane=sidebar`）——它是唯一在 runtime 里、又知道用户
+点了哪个会话的地方，所以要 `postMessage` 一条 `panes:current-session` 出门给外壳。
 
-**这条上报必须去重。** 它挂的是 `sessions.list.subscribe`，而那个列表任何一点动静都会
-通知（标题变了、某个会话在跑、子代理目录刷新…）——实测 17 秒抓到二十几条一模一样的
-消息，外壳每条都要 POST 一次白名单再广播一轮。判据就是真正有意义的那两个字段：
-`sessionId` + `cwd` 跟上次一样就不发。
+**v2 的 stage 自己就在 runtime 里**，直接从 `useSessions` 读同一份快照，那条上报整条退役
+（`panes:current-session` 没有发方了）。stage 登记服务端白名单后广播 `panes:set-workspace`
+给静态页形态那些 iframe——它们不在 runtime 里、没有 `ctx.sessions` 可用，这份转播是它们
+唯一能拿到「当前文件夹」的通道。消费方那一侧的规范在 `docs/base/custom-pane.md`。
 
-## 侧栏不归工作台管
+组件形态两条都不走：`cwd` 是 props，见 `docs/base/pane-views.md`。
 
-左栏就是 `?pane=sidebar` 的原生侧栏，**不覆盖它的折叠逻辑、不替它决定宽度**。这里只当
-传声筒：MutationObserver 盯 SidebarRoot 根上那个 `_collapsed` 类，状态一变 postMessage 报
-给外壳；外壳把这一列在 56 / 280 之间换，主区被推挤是 flex 天然的结果——原生那个手感就是
-这么回来的。
+**去重的道理没变**（只是搬了地方）：会话列表任何一点动静都会让 stage 重渲染（标题变了、
+某个会话在跑、子代理目录刷新…）——不挡一下就是十几秒 POST 二十几次。判据是真正有意义的
+那两个字段：`sessionId` + `cwd` 跟上次一样就不发。
 
-判据只能看那个类名：
-
-- **不能量宽度**——列宽被窗格模式的 CSS 覆盖过，量出来永远是满的
-- **也不能数文字**——折叠轨的标签是「visually hidden」，DOM 里照样在，实测折叠态仍有
-  7 个字符，差点就被骗过去
-
-早先的版本把侧栏当成工作台的一列自己管宽度、自己 toggle，手感完全不对。
-
-### 设置弹窗怎么弹：让这一格临时铺满窗口
-
-DSH 设置面板（`ui-settings-general` 的 `SettingsRoot`）是一层
-`.overlay { position: fixed; inset: 0; z-index: 1000 }` 遮罩加一张
-`.panel { width: 800px; max-width: calc(100vw - 48px) }` 的居中卡片，标了
-`role="dialog" aria-modal="true"`，**渲染在会话列表格自己那个 document 里**。
-
-坑在 `fixed` 与 `100vw` 都是**相对 iframe 的视口**算的：那一格只有 280px 宽，于是
-`100vw - 48px` = 232px，800px 的卡片被压成 232px，整张设置面板挤成一条。早先的做法是
-干脆拦掉设置按钮、提示「回主页面用」——那是绕开，不是修。
-
-现在的修法**一个字都不动 DSH**：让那个 iframe 临时铺满整个窗口，它的视口就是真实视口，
-卡片按 800px 画。链路两段：
-
-1. 侧栏格 `watchModalDialog` 盯 DOM 里有没有 `[role="dialog"][aria-modal="true"]`，
-   状态一翻转就 `postMessage({ type: "panes:modal", open })` 给外壳（只在翻转时发，
-   DOM 变动通知太密）
-2. 外壳收到 `open: true` 就给左栏加 `.is-modal`（`position: fixed; inset: 0; z-index: 70`，
-   高于「＋」弹窗那层 60），`false` 移除、宽度回到那两档
-
-判据用无障碍语义而不是 CSS module 类名：`role` / `aria-modal` 是宿主源码里手写的，
-`aria-modal="true"` 更是「这是个模态」的定义本身，比 `_overlay` 那种带构建哈希的类名
-稳得多。代价是它认的是**任何**模态对话框——将来 DSH 在侧栏里弹别的模态也会一并铺满,
-那正是想要的效果。
-
-**铺满期间要把侧栏那一列钉住。** 那一列是 `grid-area: only` + `width: auto`，跟着铺满
-就变成一条一千多像素宽的侧栏摊在遮罩后面。所以 `paneModeCss` 的 sidebar 分支加了两条
-`body:has([role="dialog"][aria-modal="true"])` 前缀的规则，把列宽钉回它自己那两档
-（展开 280 / 收起成轨 56）；没有模态时这两条完全不生效。
-
-## 门口：普通↔panes 模式切换 +（只在工作台里的）「＋」
+## 门口：普通界面 ↔ 工作台
 
 侧栏底部走 `sidebar.footer.action`——list 座、加法语义，不替换任何东西。侧栏**上部没有
 可注册的座位**（ui-sidebar 只声明 workspaces / settings / footer.action 三个，前两个还是
 single、占了就把工作区树或设置入口顶掉），所以入口只能落在底部、跟齿轮同一排。
 
-**两种宿主塞的不是同一套：**
+**两种页面挂的是同一枚钮**，方向由 `toggleMode` 按 `?pane=` 现判：裸页面去
+`/?pane=workbench`，工作台回 `/`。v2 之后两侧都是顶层页面（工作台不再是一层外壳套
+iframe），所以不必再区分 `window.top` 与 `window.location`。收起成 56px 轨时收成 16×16
+图标（`_collapsed` 判定见 DOM 契约表）。
 
-| | 模式切换胶囊 | 「＋」打开其他服务 |
-|---|---|---|
-| 普通界面（无 `?pane=`） | 有 | **没有** |
-| 工作台侧栏格（`?pane=sidebar`） | 有 | 有 |
-
-模式切换点一下原地切到 `/panes`（对切靠工作台里同一枚按钮，`toggleMode` 认上下文：
-裸页面去 `/panes`、工作台侧栏顶层回 `/`）。收起成 56px 轨时收成 16×16 图标
-（`_collapsed` 判定见上节）。
-
-**普通界面为什么不给「＋」。** 那里已经有更短的路：第三方业务窗格（星轨 / 图 / files…）
+**两边都不给「＋」。** 普通界面那里已经有更短的路：第三方业务窗格（星轨 / 图 / files…）
 由 `registerNativeViews` 挂成了「对话 / 轨迹」旁边的原生视图页签，点页签直接切，比先开
-一个弹窗再选一次少一步；而 DSH 界面裁切出来的那几种（输入框 / 工具详情 / 会话列表 /
-完整界面 / 契约自检）本来就只在工作台里才有意义，在普通界面列出来点了也只能跳去
-`/panes`。所以那一枚在普通界面是纯多余。
+一个弹窗再选一次少一步；工作台的「＋」摆在 stage 每个格子标签栏的右端，离要放窗格的
+地方最近。v1 那颗「只发 `panes:kinds-modal` 信号」的按钮连同那条消息一起退役。
 
-**「＋」这一侧不画任何界面。** 它就是一颗按钮，点击 = 发一条 `panes:kinds-modal` 给外壳，
-弹窗（现拉 `/panes/kinds`、按 `group` 分组、点某项进放置模式）全在外壳顶层画。窄 iframe
-里画的弹窗会被边界裁住——这是修过一次的坑，见 pane-shell 篇「菜单一律画在外壳层」。
-因此 `PanesAddButton` 没有任何本地状态，页内菜单、模态、`react-dom` portal 那一整套
-（连同 `.panes-modal-*` 样式）都已删除。
+### 普通界面的业务页签：优先组件形态
 
-**它不依赖 `window.__dshPanesServices` 那套浮层登记处——已退役。** 弹窗内容就是 `panes`
-服务的注册表（`/panes/kinds`），native-views 跟第三方插件一样走 `panes.register`。
+`registerNativeViews` 把两份清单合并（`/panes/kinds` + `paneViews.list()`），**同 id 时
+渲染组件、不套 iframe**；只有 `src` 的才 iframe。`paneViews` 一有动静就整批重建注册，
+所以**晚到的第三方也会出现**，不必刷新页面。
+
+重建时目标座位可能正好不在场（`conversation.view` 由 ConversationRoot 声明，锁死相位下
+不渲染），所以每一次 register 各自 `try`——一个不成不该带倒其余几个。
+
+## 契约自检格验四样
+
+开一格「契约自检」（`?pane=contract`），它在**完整的**界面上逐条跑一遍本包吃的宿主形状。
+四节：
+
+| 节 | 内容 | 断了会怎样 |
+|---|---|---|
+| **DOM 形状** | `DOM_CONTRACT` 那十几条选择器，各数一遍命中几个 | 三列那几条断了整格显示完整界面，一眼看得出；视图页签那条断了是**静默失效**——轨迹格显示对话内容 |
+| **CSS 变量** | 三道出厂尺寸上限，各在各的落脚点上量（变量只往下继承，站在定义处的祖先上读不到） | 输入框那一格压不平 |
+| **宿主服务方法** | `slots` / `sessions` / `layout` 那几个方法在不在 | 这类断了是**响亮的**，列出来只是为了摆全依赖面 |
+| **模块表（平台种子词）** | 七个 `PLATFORM_MODULES` 逐个真 `hostRequire` 一遍，列出拿到什么导出 | 拿不到就退回自己画的朴素控件——工作台还能用，只是不跟宿主一套皮 |
+
+**模块表那一节是 v2 加的，而且是有来历的**：slot-probe 当年查启动图的动态包表、判定
+`@deepseek-ai/dsh-client-ui-primitives`「模块表 require 不到」，那份结论把 v1 推去了门外
+静态页那条路。它查错了表——共享清单在 `packages/client/web/src/platform.ts`。这一节的
+意义就是**别再让一份传闻替人做决定**：逐个真问一遍，拿到什么当场列出来。
+
+每一条各自 `try`：模块表对认不出的名字是抛错，一个不在场不该把后面几个一起带没。
 
 ## 一个会崩整格的坑
 
@@ -299,10 +299,18 @@ layout: panel actions not wired (root entry not mounted)
 cannot get property "workspaces" without inject
 ```
 
-本包碰三个：`slots` / `sessions` / `layout`。加代码碰到新服务，记得同步加进
+本包整插件级碰三个：`slots` / `sessions` / `layout`。加代码碰到新服务，记得同步加进
 `exports.inject`。
+
+**`paneViews` 是例外，刻意不写进那张表。** 整插件级 `inject` 是**等待语义**：panes 的
+client 半没起来（没装、版本旧、attach 顺序在后）时整个 fiber 会静默 PENDING，连对话 /
+轨迹那几格的裁切都不生效——为一个「有更好，没有也能用」的服务赔上全部能力，不划算。
+局部 `ctx.inject(["paneViews"], …)` 的语义正好：服务缺席时那段回调根本不跑，组件形态
+窗格只是不出现。
 
 ## 座位学在哪
 
 哪些座位能注册、什么相位下在场、single 座的遮蔽规则这些，正本在 god-slot-probe 仓的
-README——那是它的产出。本包只用到 `sidebar.footer.action` 一个座。
+README——那是它的产出。本包用到三个：`sidebar.footer.action`（加法）、
+`conversation.view`（加法，第三方业务页签）、`conversation`（**接管**，工作台，
+三条硬规则见 `docs/base/pane-shell.md`）。
