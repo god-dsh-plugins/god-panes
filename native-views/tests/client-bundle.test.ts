@@ -680,6 +680,130 @@ describe("client bundle", () => {
     expect(handleRow(frameWith("closed", "open", 0))).toBe("断了|c-state bad");
   });
 
+  // ── hero 相位（空白会话）────────────────────────────────────────
+  // 点「新会话」之后宿主画的是**另一套东西**：不画页头、不画底部输入条，改把光晕 +
+  // 「探索未至之境」标题壳 + 工作区选择器行 + 输入卡一起塞进编辑器座里居中。按「有对话流」
+  // 的形状裁就出事：对话格整格纯黑（座被收了）、输入框格的卡片高度被压成 0（HeroShell 的根
+  // 写着 height: 100%，跟卡片那条链同住一个 flex 列，把高度吃光）。三种格各一套 hero 规则。
+  const HERO = '[data-phase="hero"]';
+  const ACTIVE = '[data-phase="active"]';
+  const SEAT = "[data-composer-seat]";
+  const STACK = `${SEAT} [class*="_composerStack"]`;
+  const ROW = '[class*="_heroWorkspaceRow"]';
+  const CARD = "[data-composer-card]";
+
+  /** 跑一遍某种窗格模式，把注入 document.head 的样式全拼起来 */
+  const paneCss = (kind: string): string => {
+    const styles: { textContent?: string }[] = [];
+    const registered = loadBundle(
+      `?pane=${kind}`,
+      false,
+      {},
+      {
+        head: {
+          appendChild(el: { textContent?: string }): void {
+            styles.push(el);
+          },
+        },
+      },
+    );
+    const exports = registered?.factory(fakeHostRequire) ?? {};
+    (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+    return styles.map((one) => one.textContent ?? "").join("\n");
+  };
+  /** 有没有一条「**就是**这个选择器」的隐藏规则。整行相等，带前缀的那条不算 */
+  const hiddenBy = (css: string, selector: string): boolean =>
+    css.split("\n").includes(`${selector} { display: none !important; }`);
+
+  it("对话格 · hero：整份 hero 原样留着，一样都不藏", () => {
+    const css = paneCss("chat");
+    // 收编辑器座那条**带 active 条件**
+    expect(hiddenBy(css, `${ACTIVE} ${SEAT}`)).toBe(true);
+    // 没有无条件收座的那一条——它正是「点新会话之后对话格一片黑」的来源
+    expect(hiddenBy(css, SEAT)).toBe(false);
+    // 对话格一条 hero 规则都不写：标题、选择器行、输入卡全在。不管布局里有没有输入框格，
+    // 新会话在对话格里一定能打字；发出第一句相位转 active，座自己藏回去
+    expect(css).not.toContain(HERO);
+  });
+
+  it("轨迹格 · hero：留装饰那两样，藏选择器行与输入卡", () => {
+    const css = paneCss("trajectory");
+    expect(hiddenBy(css, `${ACTIVE} ${SEAT}`)).toBe(true);
+    expect(hiddenBy(css, SEAT)).toBe(false);
+    // 一条规则两个目标：选择器行、以及「里面装着输入卡」的那个直接孩子
+    expect(css).toContain(
+      `${HERO} ${ROW},\n${HERO} ${STACK} > :has(${CARD}) { display: none !important; }`,
+    );
+  });
+
+  it("输入框格 · hero：藏光晕与标题壳，选择器行必须留着", () => {
+    const css = paneCss("composer");
+    // 标题壳的类名认不得（它自己的模块里就叫 .root），所以反着选：栈的直接孩子里既不是
+    // 选择器行、又不是 slot 出口、里面也没有卡的那些——剩下正好是光晕与标题壳
+    expect(css).toContain(`${HERO} ${STACK} > :not(${ROW}):not([data-slot]):not(:has(${CARD}))`);
+    // **选择器行只在那句 :not() 里出现一次**，绝不当隐藏目标：空白会话发第一句前要先选
+    // 工作区，没选时输入卡是 inert 的——藏了这一行等于把这一格锁死
+    expect(css.split(ROW)).toHaveLength(2);
+    expect(css).toContain(`:not(${ROW})`);
+    // 这一格靠编辑器座活着，哪一相都不收它
+    expect(hiddenBy(css, SEAT)).toBe(false);
+    expect(hiddenBy(css, `${ACTIVE} ${SEAT}`)).toBe(false);
+  });
+
+  // 跟「侧栏那道缝」同一个道理：hero 那套形状只有空白会话才在场，不按状态问一句，自检里
+  // 它要么永远红、要么永远绿——两种都等于没装探针。
+  it("hero 相位才验「hero 选择器行」，active 时判不适用", () => {
+    /** 造一份假 DOM：相位由 data-phase 说了算，选择器行命中几枚由参数定 */
+    const probe = (phase: string | null, rows: number): Record<string, unknown> => {
+      const frame = { hasAttribute: (): boolean => true };
+      const root =
+        phase === null
+          ? null
+          : { getAttribute: (name: string): string | null => (name === "data-phase" ? phase : null) };
+      const body = makeElement();
+      return {
+        body,
+        querySelector: (selector: string): unknown => {
+          if (selector === 'div[class*="_frame"]') return frame;
+          if (selector === "[data-phase]") return root;
+          return null;
+        },
+        querySelectorAll: (selector: string): unknown[] => {
+          if (selector === 'div[class*="_frame"]') return [frame];
+          if (selector === "[data-phase]") return root === null ? [] : [root];
+          if (selector === ROW) return Array.from({ length: rows }, () => ({}));
+          if (selector === 'div[class*="_tabs"] > button') return [{ className: "", click: (): void => {} }];
+          return [];
+        },
+      };
+    };
+    /** 跑一遍自检，把报告里某一行的状态文字掏出来 */
+    const stateOf = (documentExtra: Record<string, unknown>, key: string): string => {
+      const registered = loadBundle("?pane=contract", true, {}, documentExtra);
+      const exports = registered?.factory(fakeHostRequire) ?? {};
+      (exports["apply"] as (ctx: unknown) => void)(fakeCtx());
+      const body = documentExtra["body"] as { children: { className?: string; children?: unknown[] }[] };
+      const report = body.children.find((el) => el.className === "panes-contract");
+      for (const node of (report?.children ?? []) as { children?: unknown[] }[]) {
+        for (const tr of (node.children ?? []) as { children?: unknown[] }[]) {
+          const cells = (tr.children ?? []) as { className?: string; textContent?: string }[];
+          if (cells.length === 4 && cells[1]?.textContent === key) {
+            return `${cells[0]?.textContent ?? ""}|${cells[0]?.className ?? ""}`;
+          }
+        }
+      }
+      throw new Error(`报告里没有「${key}」那一行`);
+    };
+
+    // 有对话流：hero 那一套本就不渲染，这条此刻没在验什么
+    expect(stateOf(probe("active", 0), "hero 选择器行")).toBe("不适用|c-state skip");
+    // 空白会话却找不到那一行：这才是真断了——探针不能永远红不起来
+    expect(stateOf(probe("hero", 0), "hero 选择器行")).toBe("断了|c-state bad");
+    expect(stateOf(probe("hero", 1), "hero 选择器行")).toBe("在|c-state ok");
+    // 相位根本身没有 applies：它任何时候都该在，找不到就是宿主换了写法
+    expect(stateOf(probe(null, 0), "会话相位根")).toBe("断了|c-state bad");
+  });
+
   it("一个有内容的会话都没有时 8 秒兜底照画，不让人对着空白等下去", () => {
     const body = makeElement();
     // runTimers：把兜底定时器同步跑掉，模拟「等了 8 秒页签还是没出现」

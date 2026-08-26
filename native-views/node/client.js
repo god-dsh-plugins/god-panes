@@ -133,6 +133,9 @@ window.__ModuleLoader__.load({
       { key: "侧栏折叠标记", selector: '[class*="_collapsed"]', purpose: "侧栏收起成轨时模式切换钮要跟着收成纯图标，判据只能是这个类", applies: "sidebarClosed" },
       { key: "编辑器座", selector: "[data-composer-seat]", purpose: "内容格收掉它；输入框格把它拉伸成满格" },
       { key: "编辑器卡片", selector: "[data-composer-card]", purpose: "圆角 / 描边 / 投影都挂在它身上，贴边形态要压平这几样" },
+      { key: "会话相位根", selector: "[data-phase]", purpose: "空白会话（hero）与有对话流（active）宿主画的是两套完全不同的东西，三种格的裁切各自要认出此刻是哪一相。取值 hero / active / settling，是宿主源码里手写的属性，跟 data-composer-seat 同一档可靠" },
+      { key: "hero 编辑器栈", selector: '[data-composer-seat] [class*="_composerStack"]', purpose: "hero 相位下光晕 / 标题壳 / 工作区选择器行 / 输入卡全是它的直接孩子——三种格靠挑它的孩子决定各自留哪几样" },
+      { key: "hero 选择器行", selector: '[class*="_heroWorkspaceRow"]', purpose: "空白会话发第一句之前要先选工作区（没选时输入卡是 inert 的）。输入框格留着它、轨迹格藏掉它。**只有 hero 相位才渲染**", applies: "heroPhase" },
       { key: "对话滚动容器", selector: "[data-conversation-scroll]", purpose: "输入框格靠它区分「视图区」与「编辑器座」两个孩子" },
       { key: "文本滚动区", selector: "[data-input-scroll]", purpose: "出厂 336px 天花板挂在它身上，顶满要解除" },
       { key: "文本高亮层", selector: "[data-input-backdrop]", purpose: "认出三层叠那一层容器，给它 flex 让内容长得起来" },
@@ -191,6 +194,22 @@ window.__ModuleLoader__.load({
     const detailsState = () => frameColumnState("data-details-collapsed");
 
     /**
+     * 会话此刻在哪个相位，读的是契约表「会话相位根」那条。
+     *
+     * - `hero`——**空白会话**：宿主一句对话流都不画，改把光晕 + 「探索未至之境」标题壳 +
+     *   工作区选择器行 + 输入卡一起塞进编辑器座里居中
+     * - `active`——有对话流，页头与底部输入条各就各位
+     * - `settling`——会话正在回放、还没定是上面哪一种。宿主自己给编辑器座
+     *   `visibility: hidden`，免得先闪一版错的布局出来；我们不必管这一相
+     *
+     * @returns {string | null} 认不出那个根时是 null
+     */
+    function conversationPhase() {
+      const root = document.querySelector(S["会话相位根"]);
+      return root?.getAttribute?.("data-phase") ?? null;
+    }
+
+    /**
      * 「这一条此刻适不适用」的判据表，`DOM_CONTRACT` 的 `applies` 指向它。
      *
      * > **这张表是一次假警报换来的。** 侧栏那道缝那条早先只标了个 `stateful`（笼统的
@@ -210,6 +229,9 @@ window.__ModuleLoader__.load({
       // 两条列宽把手是**一起有无**的一族：侧栏那条只在侧栏展开时渲染，详情那条只在详情列
       // 打开时渲染。两列都收着的时候宿主一枚都不画——那正是窄 iframe 的默认样子
       anyColumnHandle: () => sidebarState() === "open" || detailsState() === "open",
+      // hero 那套东西只有空白会话才在场：发出第一句、相位转 active 之后宿主整块不渲染。
+      // 那时候「找不到」不是断了，是这条此刻不适用
+      heroPhase: () => conversationPhase() === "hero",
     };
 
     /** 三列各自的选择器。AppFrame 那三列没有 data 属性，只能认 CSS module 的语义类名 */
@@ -279,9 +301,24 @@ window.__ModuleLoader__.load({
      * stage 就长在 AppFrame 的中间列里，左边**就是**原生侧栏本体——折叠、设置弹窗、
      * 会话列表全是宿主自己在画，那三条传声筒连同这个模式一起退役了。
      */
+    /**
+     * hero 相位（空白会话）那一刻的限定前缀。三种格各有一套 hero 规则，全挂在它下面。
+     * 认的是契约表「会话相位根」那条属性的取值。
+     */
+    const HERO_PHASE = '[data-phase="hero"]';
+    /**
+     * 有对话流那一相。**收编辑器座只在这一相收**——hero 那会儿座里装的是整个 hero 画面，
+     * 收了就是一格空白。`settling` 不写规则：宿主自己给座 `visibility: hidden`，随它。
+     */
+    const ACTIVE_PHASE = '[data-phase="active"]';
+
     const PANE_MODES = {
-      chat: { column: "center", viewIndex: 0, hideHeader: true, hideComposer: true },
-      trajectory: { column: "center", viewIndex: 1, hideHeader: true, hideComposer: true },
+      // heroSeat 说的是「空白会话那一刻，编辑器座里留下什么」：
+      // · all——整份 hero 原样（标题 + 选择器行 + 输入卡），对话格用
+      // · chrome——只留装饰（光晕 + 标题壳），轨迹格用
+      // 输入框格走 composerOnly 那条，它的 hero 规矩写在那一段里
+      chat: { column: "center", viewIndex: 0, hideHeader: true, hideComposer: true, heroSeat: "all" },
+      trajectory: { column: "center", viewIndex: 1, hideHeader: true, hideComposer: true, heroSeat: "chrome" },
       composer: { column: "center", hideHeader: true, composerOnly: true },
       details: { column: "details", openDetails: true },
       // 自检不裁任何东西：它要在**完整的**界面上跑，缺一列都会让那几条误报
@@ -528,7 +565,12 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @param {{ column: string, hideHeader?: boolean, composerOnly?: boolean }} mode 这一格的取值
+     * 除了收列，还按这一格的取值决定收掉界面里的哪几块。**hero（空白会话）那一相要单独
+     * 判**：那时宿主画的是另一套东西，按「有对话流」的形状裁会把整格裁成黑的，见下面
+     * `hideComposer` 与 `heroSeat` 两段注释。
+     *
+     * @param {{ column: string, hideHeader?: boolean, hideComposer?: boolean,
+     *           heroSeat?: string, composerOnly?: boolean }} mode 这一格的取值
      * @returns {string} 把其余两列收掉、只留一列铺满的样式
      */
     function paneModeCss(mode) {
@@ -573,8 +615,35 @@ ${S["会话页头"]} { display: none !important; }`
 ${
   mode.hideComposer === true
     ? `/* 内容格不带输入框：一个工作台里每格都挂一个编辑器纯属重复，输入统一走「输入框」
-     那一格。收的是编辑器座整体（它 sticky 贴在滚动容器底部），留下的视图区自然铺满。 */
-${S["编辑器座"]} { display: none !important; }`
+     那一格。收的是编辑器座整体（它 sticky 贴在滚动容器底部），留下的视图区自然铺满。
+
+     **只在 active 相位收。** hero（空白会话）那一刻这个座里装的不是一条输入条，是宿主
+     为空白会话设计的**整幅画面**——光晕、「探索未至之境」、工作区选择器行、输入卡，而
+     对话流那边一个字都没有。照旧收掉的结果就是整格纯黑，那正是「点了新会话之后对话格
+     一片黑」那次事故。`
+      + (mode.heroSeat === "all"
+        ? `
+
+     所以对话格 hero 下**一样都不藏**：不管布局里有没有输入框格，点开新会话在对话格里
+     一定能打字。发出第一句相位就转 active，座自动藏回去，什么都不用收尾。`
+        : `
+
+     轨迹格 hero 下只留装饰那两样，见下面那段。`)
+      + `
+
+     settling（会话回放中、相位还没定）不写规则：宿主自己给座 visibility: hidden，
+     免得先闪一版错的布局，随它。 */
+${ACTIVE_PHASE} ${S["编辑器座"]} { display: none !important; }`
+    : ""
+}
+${
+  mode.heroSeat === "chrome"
+    ? `/* 轨迹格 · hero：留光晕与标题壳当装饰（一格空白总比一格纯黑说得清「这是新会话」），
+     **不给工作区选择器行、也不给输入卡**——打字归对话格与输入框格，这一格再来一份就是
+     同屏第三张输入卡。藏卡走「里面有卡的那个直接孩子」，它是个 display: contents 的
+     [data-slot]，display: none 照样连子树一起收。 */
+${HERO_PHASE} ${S["hero 选择器行"]},
+${HERO_PHASE} ${S["hero 编辑器栈"]} > :has(${S["编辑器卡片"]}) { display: none !important; }`
     : ""
 }
 ${
@@ -649,7 +718,31 @@ ${S["文本滚动区"]} {
   display: flex !important;
   flex-direction: column !important;
 }
-${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !important; }`
+${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !important; }
+
+/* ── 输入框格 · hero（空白会话）────────────────────────────────────────────
+   hero 那一刻编辑器座里装的是整幅画面：光晕 + 「探索未至之境」标题壳 + 工作区选择器行 +
+   输入卡，一起在列里居中。这一格只要「能打字」的那部分。
+
+   **标题壳必须藏，不然输入卡的高度是 0。** HeroShell 的根写着 height: 100%，它跟卡片
+   那条链（上面那句 *:has(卡片) 给的 flex: 1 1 0）同住一个 flex 列——一个人就把整列的高度
+   吃光，卡片按 basis 0 分到的剩余空间正好是零。实测就是「输入框格里只剩标题居中 + 选择器
+   行沉底，输入卡不见了」。
+
+   **选择器行留着。** 空白会话发第一句之前要先选工作区，没选时输入卡是 inert 的——藏了这
+   一行就等于把这一格锁死，人对着一个打不动的输入框找不到出路。
+
+   标题壳的类名认不得（在 HeroShell 自己的模块里它就叫 .root，跟一堆别的 _root 撞），
+   所以**反着选**：编辑器栈的直接孩子里，既不是选择器行、又不是任何 [data-slot]（输入卡
+   与 input.dock 都住在 slot 出口里）、里面也没有输入卡的那些——剩下的正好是光晕与标题壳
+   两个。
+
+   .composerHero 那几样（align-self: center / width: min(…) / padding-bottom: 32px）不必
+   另写一条压：它是卡片的祖先，上面 *:has(卡片) 那条的 align-self: stretch / width: 100% /
+   padding: 0 全带 !important，压得过宿主那条不带 important 的单类名规则，跟先后顺序无关。 */
+${HERO_PHASE} ${S["hero 编辑器栈"]} > :not(${S["hero 选择器行"]}):not(${S["视图区插槽"]}):not(:has(${S["编辑器卡片"]})) {
+  display: none !important;
+}`
     : ""
 }
 `;
