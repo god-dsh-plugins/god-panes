@@ -423,23 +423,11 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
      * 可能隔着「用户发出第一条消息」这么长的时间——几秒钟的轮询窗口必然先超时，那一格
      * 就一直停在对话视图上。改成盯 DOM，页签一出现就选。
      *
-     * 选中一次即收手，之后用户手点页签不会被抢回去。
-     *
-     * **换会话时要传 `holdMs`。** 视图选择是**按会话存的**（住在 ui-conversation 那个
-     * session scope 的 chat store 里，一个 `view` 字段），换到一个没选过轨迹的会话就
-     * 回落成对话——实测从 A3 切到 A1 后，轨迹格显示的是对话内容。而换会话那一刻
-     * 「点一次就收手」不管用：会话列表的 current 是先变的，DOM 还是旧会话那份、目标
-     * 页签此刻**正是选中态**，`tick` 一看「已经选中了」就收手，等新会话渲染出来回落成
-     * 对话时已经没人在盯了。所以这条路要盯住一段窗口，期间每次 DOM 动都重新判一次。
-     *
-     * 代价说明白：这个窗口里用户手点别的页签会被抢回去。所以窗口只给两秒——够新会话
-     * 渲染完，短到人来不及在切完会话的同一瞬间又去点页签。
+     * 选中一次即收手。启动那一次用它就够；换会话之后的重选归 `installViewFollow`。
      *
      * @param {number} index 页签序号（0 = 对话、1 = 轨迹，按 view 的 order 排）
-     * @param {number} [holdMs] 盯多久（毫秒）。不给 = 老行为：选中一次就收手
      */
-    function selectViewByIndex(index, holdMs) {
-      const hold = typeof holdMs === "number" ? holdMs : 0;
+    function selectViewByIndex(index) {
       const tick = () => {
         const tabs = [...document.querySelectorAll(S["视图页签"])];
         const target = tabs[index];
@@ -447,53 +435,58 @@ ${S["文本滚动区"]} :has(${S["文本高亮层"]}) { flex: 1 0 auto !importan
         if (!target.className.includes("tabActive")) target.click();
         return true;
       };
-      if (hold === 0 && tick()) return;
+      if (tick()) return;
       const observer = new MutationObserver(() => {
-        const hit = tick();
-        if (hold === 0 && hit) observer.disconnect();
+        if (tick()) observer.disconnect();
       });
-      // 盯窗口那条要连 class 变动一起收：换会话时页签按钮本身不增不减，变的只是
-      // 谁挂着 tabActive——只盯 childList 的话那次回落根本不会通知到这里
-      observer.observe(document.body, {
-        subtree: true,
-        childList: true,
-        attributes: hold > 0,
-        attributeFilter: ["class"],
-      });
-      if (hold === 0) return;
-      tick();
-      window.setTimeout(() => observer.disconnect(), hold);
+      observer.observe(document.body, { subtree: true, childList: true });
     }
 
-    /** 换会话后重选视图的盯守窗口。够新会话渲染完，短到不至于跟用户手点页签打架 */
-    const VIEW_RESELECT_HOLD_MS = 2000;
-
     /**
-     * 让「视图类」窗格（对话 / 轨迹）在**每次当前会话变了之后**重新选一遍自己的页签。
+     * 让「视图类」窗格（对话 / 轨迹）**一直**停在自己那个页签上。
      *
      * 起因是一条实测 bug：从 A3 切到 A1 后轨迹格显示的是对话内容，切回 A3 又好了。
-     * 根子在视图选择是按会话存的——`installPaneMode` 里那一次 `selectViewByIndex`
-     * 只管住了启动时连上的那个会话，换到一个没选过轨迹的会话就回落成对话。
+     * 视图选择是**按会话存的**——住在 ui-conversation 那个 session scope 的 chat store
+     * 里，一个 `view` 字段。`installPaneMode` 里那一次 `selectViewByIndex` 只管住了启动
+     * 时连上的那个会话，换到一个没选过轨迹的会话就回落成缺省的对话。
      *
-     * 会话怎么换的不重要：本格自己 `installSkipHero` 开的、跟随 `storage` 事件切的、
-     * 还是用户在 `full` 格里点的，最后都落到 `sessions.list` 的 `current` 上，盯它一个
-     * 就够。订阅走 `ctx.effect`，热重载时跟着摘。
+     * **常驻盯 DOM，不订阅会话列表。** 判据只有一条：目标页签不是选中态就点一次。这样
+     * 不必去猜「会话列表的 current 与 DOM 谁先变」——早先按 current 变化触发的写法就栽
+     * 在这个时序上：current 先变、DOM 还是旧会话那份、目标页签此刻正是选中态，一看
+     * 「已经选中了」就收手，等新会话渲染出来回落成对话时已经没人在盯了。会话怎么换的
+     * 也不用管（本格 `installSkipHero` 开的、跟随 `storage` 事件切的、用户在别处点的）。
+     *
+     * **必须收 `attributes` / class**：换会话时页签按钮不增不减，变的只是谁挂着
+     * `tabActive`，只盯 `childList` 那次回落根本通知不到。
+     *
+     * 常驻不会跟用户打架：`chat` / `trajectory` 两种格都是 `hideHeader: true`，页签栏
+     * 整个被收掉了，那一格里根本没有可点的页签。所以这里不需要「盯一段时间就收手」那种
+     * 窗口，也就没有「窗口内手点被抢回去」的代价。
+     *
+     * observer 走 `ctx.effect` 注册，插件卸载 / 热重载时跟着摘。
      *
      * @param {any} ctx 客户端根上下文
      * @param {number} index 页签序号（0 = 对话、1 = 轨迹）
      */
     function installViewFollow(ctx, index) {
-      let last = ctx.sessions.list.getSnapshot().current;
-      const check = () => {
-        const current = ctx.sessions.list.getSnapshot().current;
-        if (current === last) return;
-        last = current;
-        selectViewByIndex(index, VIEW_RESELECT_HOLD_MS);
-      };
-      ctx.effect(
-        () => ctx.sessions.list.subscribe(check),
-        "god-pane-native-views: 换会话后重选视图",
-      );
+      ctx.effect(() => {
+        const observer = new MutationObserver(() => {
+          const tabs = [...document.querySelectorAll(S["视图页签"])];
+          const target = tabs[index];
+          if (target === undefined) return;
+          if (!target.className.includes("tabActive")) target.click();
+        });
+        // attributeFilter 只能在 attributes 为 true（或整个缺席）时出现，给了
+        // attributes: false 浏览器当场抛 TypeError——而这发生在 apply 期，整个 client
+        // 插件不加载，那一格只剩一句 "Failed to load plugins"。别把这两个拆开写
+        observer.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["class"],
+        });
+        return () => observer.disconnect();
+      }, "god-pane-native-views: 守住自己的视图页签");
     }
 
     /**
@@ -1384,7 +1377,8 @@ ${S["侧栏折叠标记"]} ${S["侧栏底部按钮排"]} {
       }
       if (mode.viewIndex !== undefined) {
         selectViewByIndex(mode.viewIndex);
-        // 视图选择按会话存，换会话会回落成对话——每次 current 变了都得重选一遍
+        // 视图选择按会话存，换到没选过轨迹的会话就回落成对话——挂个常驻的盯守，
+        // 页签一旦不是选中态就点回来
         installViewFollow(ctx, mode.viewIndex);
       }
     }

@@ -54,6 +54,12 @@ function makeElement(): Record<string, unknown> {
   return el;
 }
 
+/** bundle 挂上的一个 MutationObserver：它是拿什么选项挂的，外加一个手动触发回调的把手 */
+interface Observed {
+  options: Record<string, unknown>;
+  fire: () => void;
+}
+
 /**
  * 造一个刚好够 client.js 跑起来的假浏览器。
  *
@@ -66,6 +72,8 @@ function makeElement(): Record<string, unknown> {
  *   launcher 按钮」的用例用——默认的假 window 没有 matchMedia / open / location.href
  * @param documentExtra 额外塞进假 document 的字段（覆盖同名默认值），给「要真的有几个
  *   视图页签按钮可点」的用例用——默认的假 document 查什么都是空
+ * @param observed 收 bundle 挂的每一个 MutationObserver：观察选项 + 一个手动触发回调的
+ *   把手，给「要验常驻盯守真的会重新点页签」的用例用
  * @returns 那份注册；bundle 没调 load 就是 null
  */
 function loadBundle(
@@ -73,6 +81,7 @@ function loadBundle(
   runTimers = false,
   windowExtra: Record<string, unknown> = {},
   documentExtra: Record<string, unknown> = {},
+  observed: Observed[] = [],
 ): Registration | null {
   const code = readFileSync(CLIENT_PATH, "utf8");
   let registered: Registration | null = null;
@@ -117,8 +126,34 @@ function loadBundle(
     d: unknown,
     m: unknown,
   ) => void;
+  // 这个替身**要跟浏览器一样挑剔**。一次真事故：observe 的选项给了 attributeFilter 却
+  // 把 attributes 写成 false，Chrome 当场抛
+  //   "Failed to execute 'observe' on 'MutationObserver': The options object may only set
+  //    'attributeFilter' when 'attributes' is true or not present."
+  // 而这发生在 apply 期——整个 client 插件不加载，那一格只剩一句 Failed to load plugins。
+  // 当时的替身是个什么都不管的空壳，门禁全绿、人在浏览器里才看见。桩到哪一步就只能挡到
+  // 哪一步，所以宁可把这条校验抄准。
   class FakeObserver {
-    observe(): void {}
+    private readonly callback: () => void;
+    constructor(callback: () => void) {
+      this.callback = callback;
+    }
+    observe(_target: unknown, options: Record<string, unknown> = {}): void {
+      const filtered = "attributeFilter" in options;
+      const attributes = options["attributes"];
+      if (filtered && attributes !== true && attributes !== undefined) {
+        throw new TypeError(
+          "Failed to execute 'observe' on 'MutationObserver': The options object may only " +
+            "set 'attributeFilter' when 'attributes' is true or not present.",
+        );
+      }
+      observed.push({
+        options,
+        fire: (): void => {
+          this.callback();
+        },
+      });
+    }
     disconnect(): void {}
   }
   run(fakeWindow, fakeDocument, FakeObserver);
@@ -254,7 +289,13 @@ describe("client bundle", () => {
     expect(typeof exports["apply"]).toBe("function");
   });
 
-  /** 一个够 apply 用的假客户端 ctx */
+  /**
+   * 一个够 apply 用的假客户端 ctx。
+   *
+   * `effect` **要真的调那个工厂**：宿主的 ctx.effect 就是当场跑一遍、把返回的注销函数
+   * 收起来。写成空壳的话，凡是挂在 effect 里的东西（监听器、MutationObserver）在测试里
+   * 一行都不执行——那次 observe 选项非法的事故正是这么漏过门禁的。
+   */
   const fakeCtx = (): Record<string, unknown> => ({
     slots: { inject: (): void => {}, register: (): void => {} },
     sessions: {
@@ -263,9 +304,12 @@ describe("client bundle", () => {
         subscribe: () => (): void => {},
       },
       open: (): void => {},
+      openSubagent: (): void => {},
     },
     layout: { openDetails: (): void => {} },
-    effect: (): void => {},
+    effect: (factory: () => unknown): void => {
+      factory();
+    },
   });
 
   // 每种类型都要 apply 一遍：paneModeCss 是模板字符串拼出来的，只有真跑到才暴露截断
@@ -587,8 +631,9 @@ describe("client bundle", () => {
 
   // 视图选择是**按会话存的**（ui-conversation 那个 session scope 的 chat store 里一个
   // view 字段）。启动时选一次只管住当时连上的那个会话——实测从 A3 切到 A1 后轨迹格
-  // 显示的是对话内容，切回 A3 又是轨迹。所以 current 一变就得重选一遍。
-  it("换会话后重新选一遍视图页签", () => {
+  // 显示的是对话内容，切回 A3 又是轨迹。所以那一格挂个常驻的盯守：页签一旦不是选中态
+  // 就点回来。判据只看 DOM，不看会话列表——「current 与 DOM 谁先变」那个时序猜不得。
+  it("视图格常驻守住自己的页签：回落成对话就点回来", () => {
     interface FakeTab {
       className: string;
       click: () => void;
@@ -607,10 +652,17 @@ describe("client bundle", () => {
       },
     };
     const wired = wiredWindow();
-    const registered = loadBundle("?pane=trajectory", false, wired.extra, {
-      querySelectorAll: (selector: string): FakeTab[] =>
-        selector === 'div[class*="_tabs"] > button' ? [tab0, tab1] : [],
-    });
+    const observed: Observed[] = [];
+    const registered = loadBundle(
+      "?pane=trajectory",
+      false,
+      wired.extra,
+      {
+        querySelectorAll: (selector: string): FakeTab[] =>
+          selector === 'div[class*="_tabs"] > button' ? [tab0, tab1] : [],
+      },
+      observed,
+    );
     const exports = registered?.factory(fakeHostRequire) ?? {};
     const spy = sessionCtx({
       ids: ["s1"],
@@ -619,23 +671,27 @@ describe("client bundle", () => {
       phase: "ready",
     });
     (exports["apply"] as (ctx: unknown) => void)(spy.ctx);
-    // 启动那一次：轨迹格点 1 号页签
+    // 启动那一次：轨迹格点 1 号页签（页签当场就在，走的是同步那条，不挂 observer）
     expect(clicks).toEqual([1]);
     tab1.className = "uV2eYG_tabActive"; // 宿主把它标成选中态
 
-    // 列表动了但当前会话没换——不该再点
-    spy.notify();
+    // 常驻盯守挂上了，而且**必须**是「连 class 变动一起收」那套选项：换会话时页签按钮
+    // 不增不减，变的只是谁挂着 tabActive，只盯 childList 根本通知不到
+    const watch = observed.at(-1);
+    expect(watch?.options).toEqual({
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+
+    // DOM 动了但页签还是选中态——不该再点
+    watch?.fire();
     expect(clicks).toEqual([1]);
 
-    // 换到一个没选过轨迹的会话：宿主把视图回落成对话，这一格得把页签再点回来
-    spy.snapshot.value = {
-      ids: ["s1", "s2"],
-      byId: { s1: { blank: false }, s2: { blank: false } },
-      current: "s2",
-      phase: "ready",
-    };
+    // 换到一个没选过轨迹的会话：宿主把视图回落成对话，这一格得把页签点回来
     tab1.className = "";
-    spy.notify();
+    watch?.fire();
     expect(clicks).toEqual([1, 1]);
   });
 });

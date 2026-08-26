@@ -117,25 +117,42 @@ blank），实测第二格连上了一个空白会话，而 hero 相位下页头
 改成 MutationObserver 盯 DOM，页签一出现就选，**选中一次即 disconnect**——之后用户手点
 页签不会被抢回去。
 
-### 换会话之后要重选一遍
+### 视图格还要一个常驻盯守
 
 **视图选择是按会话存的**——住在 ui-conversation 那个 session scope 的 chat store 里，
 一个 `view` 字段。所以启动时选那一次只管住了当时连上的那个会话：跟随会话切到一个从没
 选过轨迹的会话，它的 `view` 是缺省的对话，轨迹格就显示对话内容。实测从 A3 切到 A1 后
 轨迹格是「Think / 好」那些对话消息，切回 A3 又正常——正是这个。
 
-修法是盯 `sessions.list` 的 `current`，一变就再选一遍。会话是怎么换的不用管（本格
-`installSkipHero` 开的、跟随 `storage` 事件切的、用户在 `full` 格里点的），最后都落到
-同一个 `current` 上。
+修法是给 `viewIndex` 那两种格挂一个**常驻的 MutationObserver**，判据只有一条：目标页签
+不是 `tabActive` 就点一次。
 
-**但重选那一次不能「点一下就收手」。** `current` 是先变的、DOM 还是旧会话那份，目标
-页签此刻**正是选中态**，一看「已经选中了」就收手，等新会话渲染出来回落成对话时已经
-没人在盯了。所以换会话这条走**盯守窗口**：两秒内每次 DOM 动都重新判一次，而且要连
-`attributes`（class 变动）一起收——换会话时页签按钮不增不减，变的只是谁挂着
+**判据只看 DOM，不看会话列表。** 早先按 `sessions.list` 的 `current` 变化触发重选，栽在
+时序上：`current` 是先变的、DOM 还是旧会话那份、目标页签此刻**正是选中态**，一看「已经
+选中了」就收手，等新会话渲染出来回落成对话时已经没人在盯了。盯 DOM 就不必猜谁先变，
+会话是怎么换的（本格 `installSkipHero` 开的、跟随 `storage` 事件切的、用户在别处点的）
+也一概不用管。
+
+**必须连 `attributes` / class 一起收**：换会话时页签按钮不增不减，变的只是谁挂着
 `tabActive`，只盯 `childList` 那次回落根本通知不到。
 
-窗口给两秒是有代价的：这两秒里用户手点别的页签会被抢回去。够新会话渲染完、又短到人
-来不及在切完会话的同一瞬间去点页签，取这个折中。
+常驻不会跟用户打架——`chat` / `trajectory` 都是 `hideHeader: true`，页签栏整个被收掉了，
+那一格里根本没有可点的页签。所以不需要「盯一阵子就收手」那种窗口。
+
+### `attributeFilter` 与 `attributes` 得一起写
+
+```text
+Failed to execute 'observe' on 'MutationObserver': The options object may only set
+'attributeFilter' when 'attributes' is true or not present.
+```
+
+给了 `attributeFilter` 却把 `attributes` 写成 `false`，浏览器**当场抛**——而这发生在
+apply 期，整个 client 插件不加载，那一格只剩一句 "Failed to load plugins"。踩过一次：
+把 `attributes` 写成一个按参数算出来的布尔值，某条路径上算成了 `false`。
+
+`node --check` 看不出来（语法完全合法），测试替身也曾看不出来（那是个什么都不管的空壳）。
+现在 `client-bundle.test.ts` 里的假 `MutationObserver` 抄了这条校验，且 `fakeCtx.effect`
+会真的跑工厂函数——挂在 `ctx.effect` 里的 observer 因此在门禁里就会被 observe 一遍。
 
 ## 跟随会话：两条链，别搞混
 
